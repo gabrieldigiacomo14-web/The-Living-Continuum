@@ -6,7 +6,7 @@ An independent, mobile-first human life and civilization simulator for Yumina, d
 
 ## Project status
 
-Phase 0 — research and feasibility. No playable engine or verified Yumina build exists yet. This repository is separate from Living Earth.
+First playable neighbourhood (Phase 1–2 slice). It builds to a Yumina world JSON that has been imported and played end to end in the **real self-hosted Yumina OSS host** (v0.0.89.0, headless Chromium with phone, landscape and desktop viewports). It has **not** been tested on yumina.io or a physical iPhone. See [docs/STATUS.md](docs/STATUS.md). This repository is separate from Living Earth.
 
 ## Start here
 
@@ -24,7 +24,14 @@ Phase 0 — research and feasibility. No playable engine or verified Yumina buil
 
 The first goal is a genuinely playable neighborhood, not an exhaustive global simulation. Claude should verify the exact Yumina OSS compiler, runtime and importer before choosing the implementation strategy, and then proceed through the roadmap autonomously within the standing instructions.
 
-No build command is advertised until a working build pipeline exists.
+```sh
+npm install
+npm run typecheck && npm test
+node tools/build.mjs            # → dist/living-continuum.world.json (import it in Yumina: Create → Import)
+node tests/browser/yumina-e2e.mjs --viewport mobile   # needs ../yumina-oss-reference, see docs/TESTING.md
+```
+
+The build compiles with Yumina's own compiler and validates against its schema. `dist/` is not committed: the game is not published.
 
 ## Licensing
 

@@ -15,6 +15,15 @@ All phases are sequential where dependencies require; independent research may r
 | 8 | History | Consistent preexisting histories and multiple lives in a persistent world |
 | 9 | Regional/global fidelity | Aggregates, trade, migration, currencies, conservation on materialization |
 
+**Progress (2026-12-16):**
+
+- Phase 0 is done: see the research notes and D010–D016.
+- The first vertical slice below is playable and passes end to end in the real self-hosted Yumina host on three viewports. It has not been tested on a real device.
+- Phases 1 and 2 are covered at slice scope.
+- Phases 3 and 4 have begun: recipes, spoilage, skills, NPC schedules, relationships and memories.
+
+Details are in [STATUS.md](STATUS.md).
+
 ## First vertical slice acceptance
 Wake up in a residence, walk continuously around furniture, use a relevant object, eat, walk outdoors to a shop, purchase a funded item, meet a persistent NPC, perform a work activity, return home and sleep. Show meaningful changes in needs, stock, money and time. Pause, resume, save, reload and repeat without duplication. Mobile controls must be usable. Show screenshots and actual import validation. No fabricated claims of real-device testing.
 
