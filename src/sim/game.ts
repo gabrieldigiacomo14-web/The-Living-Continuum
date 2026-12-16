@@ -9,8 +9,11 @@ import { ageContainer } from "../items/inventory";
 import { Solids } from "../world/collision";
 import { generateMap, buildingAt, type WorldMap, type Furniture } from "../world/map";
 import { AGENT_RADIUS, NavGrid, type Point } from "../world/nav";
-import { decayNeeds, fullName } from "./people";
+import { decayNeeds, fullName, skillLevel } from "./people";
+import { staminaTick } from "./body";
+import { awayHour, bodyMinute, bodyMods, healthHour, riskRunning } from "./health";
 import type { Decision, GameState, Intent, LogEntry, Person, Plan, Receipt } from "./types";
+import { weatherAt, type Weather } from "../world/weather";
 import { submitIntent, finishActivity, tickActivity, stopActivity } from "./actions";
 import { think } from "./ai";
 import { runEconomyHour, runDailyJobs, maybeOfferOvertime } from "./economy";
@@ -203,12 +206,17 @@ export class Game {
     for (const p of Object.values(s.people)) {
       if (p.away) {
         if (t >= p.awayUntil && p.awayUntil > 0) this.returnFromAway(p);
-        else if (t % 60 === 0) decayNeeds(p, 60);
+        else if (t % TICKS_PER_HOUR === 0) awayHour(p);
         continue;
       }
       this.movePerson(p);
+      staminaTick(p, skillLevel(p.skills.fitness));
       if (p.activity) tickActivity(this, p);
-      if (t % 30 === 0) decayNeeds(p, 30);
+      if (t % 30 === 0) {
+        decayNeeds(p, 30, t);
+        if (p.moving && p.running) riskRunning(this, p);
+      }
+      if (t % TICKS_PER_MINUTE === 0) bodyMinute(this, p);
       if (!p.isPlayer && t >= p.thinkAt) this.npcStep(p);
       else if (p.isPlayer && p.plan && !p.activity) this.runPlan(p);
       else if (p.isPlayer && s.skip && !p.plan && !p.activity && t >= p.thinkAt) {
@@ -225,7 +233,41 @@ export class Game {
       }
       this.minuteChecks();
     }
-    if (t % TICKS_PER_HOUR === 0) runEconomyHour(this);
+    if (t % TICKS_PER_HOUR === 0) {
+      runEconomyHour(this);
+      healthHour(this);
+    }
+  }
+
+  /** Weather right now (a pure function of seed and clock). */
+  weather(): Weather {
+    return weatherAt(this.state.seed, this.state.tick);
+  }
+
+  // ── Money owed to organisations outside the street ──────────────────
+
+  /** Ledger account of a named organisation outside the neighbourhood (hospital, landlord, wholesaler…). */
+  counterparty(key: string, name: string): string {
+    const id = `cp.${key}`;
+    this.ledger.open(id, id, name, "business", this.state.currency);
+    return id;
+  }
+
+  /**
+   * Charges a person. Pays from their account, then the household account;
+   * whatever cannot be paid becomes a debt collected monthly. Returns the amount paid now.
+   */
+  charge(p: Person, amount: number, key: string, name: string, memo: string): number {
+    const s = this.state;
+    const to = this.counterparty(key, name);
+    let left = amount;
+    for (const acct of [p.accountId, s.households[p.householdId]?.accountId]) {
+      if (!acct || left <= 0) continue;
+      const pay = Math.min(left, Math.max(0, this.ledger.balance(acct)));
+      if (pay > 0 && this.ledger.transfer(acct, to, pay, "medical", memo, s.tick).ok) left -= pay;
+    }
+    if (left > 0) s.debts.push({ id: this.newId("debt"), debtor: p.id, creditor: to, creditorName: name, amount: left, memo, since: s.tick });
+    return amount - left;
   }
 
   private minuteChecks(): void {
@@ -253,7 +295,9 @@ export class Game {
       this.log("Had an accident — couldn't reach a toilet in time.", "warn");
     }
     if (s.skip && !s.skip.coarse && p.activity?.kind !== "sleep") {
-      const warn = n.kcal < -800 || n.water < 150 || n.bladder > 92;
+      // Hunger stops a skip only when it has become real deprivation, not a late lunch.
+      const starving = n.kcal < 260 && p.body.stomachKcal < 40 && s.tick - p.body.lastMeal > 20 * TICKS_PER_HOUR;
+      const warn = starving || n.water < -100 || n.bladder > 97;
       if (warn) this.endSkip("You need to look after yourself.");
     }
   }
@@ -278,12 +322,14 @@ export class Game {
         x /= len;
         y /= len;
       }
-      const sp = (this.input.run ? RUN_SPEED : WALK_SPEED) * Math.min(1, len < 0.15 ? 0 : len) * MOTION_DT;
+      const mods = bodyMods(p, this.state.tick);
+      const run = this.input.run && mods.canRun;
+      const sp = (run ? RUN_SPEED : WALK_SPEED) * mods.move * Math.min(1, len < 0.15 ? 0 : len) * MOTION_DT;
       if (sp > 0) {
         this.solids.move(p.pos, x * sp / Math.max(len, 1e-6) * Math.min(1, len), y * sp / Math.max(len, 1e-6) * Math.min(1, len), AGENT_RADIUS, this.keyFor(p));
         p.facing = Math.atan2(y, x);
         p.moving = true;
-        p.running = this.input.run;
+        p.running = run;
         if (this.state.tick % 15 === 0) {
           const door = this.solids.lockedDoorNear(p.pos.x, p.pos.y, AGENT_RADIUS, this.keyFor(p));
           if (door && this.state.tick % 90 === 0) this.emit({ kind: "toast", text: "The door is locked.", tone: "info" });
@@ -299,7 +345,9 @@ export class Game {
     const dx = target.x - p.pos.x;
     const dy = target.y - p.pos.y;
     const d = Math.hypot(dx, dy);
-    const sp = (p.running ? RUN_SPEED : WALK_SPEED) * MOTION_DT;
+    const pm = bodyMods(p, this.state.tick);
+    if (p.running && !pm.canRun) p.running = false;
+    const sp = (p.running ? RUN_SPEED : WALK_SPEED) * pm.move * MOTION_DT;
     if (d <= sp) {
       p.pos.x = target.x;
       p.pos.y = target.y;

@@ -18,6 +18,7 @@ import type { Game } from "./game";
 import { addMoodlet, clamp, fullName, skillLevel } from "./people";
 import type { Activity, Business, Decision, Person, Position } from "./types";
 import { remember, shiftText } from "./actions";
+import { healthDaily } from "./health";
 
 export function shopIsOpen(g: Game, biz: Business, tick = g.state.tick): boolean {
   const dt = dateTimeOf(tick);
@@ -243,6 +244,8 @@ function payRent(g: Game, hhId: string): void {
 export function runDailyJobs(g: Game): void {
   const s = g.state;
   const dt = dateTimeOf(s.tick);
+  if (due(g, "health", 4) !== null) healthDaily(g);
+  if (dt.d === 15 && due(g, "debts", 9.5) !== null) collectDebts(g);
   if (due(g, "restock", 6) !== null) for (const biz of Object.values(s.businesses)) if (biz.kind === "grocery") restock(g, biz);
   if (dt.dow === 0 && due(g, "ownerDraw", 6.1) !== null) {
     const biz = s.businesses["biz.market"]!;
@@ -300,6 +303,23 @@ export function runDailyJobs(g: Game): void {
       offerDecision(g, { kind: "notice", title: "Rent is due in three days", body: `${formatMoney(hh.rent, s.currency)} will be collected on the 1st. You have ${formatMoney(g.ledger.balance(player.accountId), s.currency)} in your account.`, options: [{ id: "ok", label: "Noted" }], expires: s.tick + 8 * TICKS_PER_HOUR });
     }
   }
+}
+
+/** Monthly instalments on money owed: a tenth of the debt, at least $50, never more than is there. */
+function collectDebts(g: Game): void {
+  const s = g.state;
+  for (const d of s.debts) {
+    const p = s.people[d.debtor];
+    if (!p) continue;
+    const want = Math.min(d.amount, Math.max(localPrice(5000, COUNTRIES[s.country]!), Math.ceil(d.amount / 10)));
+    const pay = Math.min(want, Math.max(0, g.ledger.balance(p.accountId)));
+    if (pay <= 0) continue;
+    if (g.ledger.transfer(p.accountId, d.creditor, pay, "debt", `Instalment — ${d.creditorName}: ${d.memo}`, s.tick).ok) {
+      d.amount -= pay;
+      if (p.isPlayer) g.log(`Paid ${formatMoney(pay, s.currency)} towards what you owe ${d.creditorName}${d.amount > 0 ? ` (${formatMoney(d.amount, s.currency)} left)` : " — settled"}.`, "money");
+    }
+  }
+  s.debts = s.debts.filter((d) => d.amount > 0);
 }
 
 function daysInMonth(y: number, m: number): number {

@@ -11,6 +11,7 @@ import { SKUS } from "../items/defs";
 import { addItems, type Container } from "../items/inventory";
 import { generateMap, GEN_VERSION, type WorldMap } from "../world/map";
 import { KCAL_FULL, WATER_FULL } from "./people";
+import { newBody, OUTFITS } from "./body";
 import { SAVE_SCHEMA, type Appearance, type Business, type GameState, type HistoryFact, type Household, type Person, type Position, type Traits } from "./types";
 
 const START_YEAR = civilFromDays(EPOCH_DAY).y;
@@ -124,6 +125,8 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
       homeId: null, homeName: "", look: look(personRng, s.age), traits: traits(personRng, s.bias),
       skills: { cooking: 60, logistics: 0, retail: 0, social: 120, fitness: 200, ...s.skills },
       needs: { kcal: 1100 + personRng.int(0, 400), water: 1500, energy: 88, hygiene: 62, bladder: 42, fun: 60, social: 55, awakeMinutes: 0 },
+      body: newBody(subRng(seed, "body", s.id), s.age, s.pronoun), outfit: { ...OUTFITS.everyday! },
+      wardrobe: s.id === "p.player" ? ["light", "everyday", "sweater", "jacket"] : ["light", "everyday", "sweater", "raincoat", "jacket", "coat"], prescriptions: {},
       moodlets: [], bagId: `bag.${s.id}`, accountId: `acct.${s.id}`, positionIds: [], away: null, awayUntil: 0,
       pos: { x: 0, y: 0 }, facing: Math.PI / 2, moving: false, running: false, path: null, plan: null, activity: null,
       thinkAt: 0, relationships: {}, memories: [], sleepAt: s.sleepAt, wakeAt: s.wakeAt, say: null, isPlayer: s.id === "p.player", counters: {},
@@ -353,7 +356,7 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
   const state: GameState = {
     schema: SAVE_SCHEMA, worldId: `w-${seed.toString(36)}`, worldName: "Maple Street, Lakeview", seed, genVersion: GEN_VERSION, country: country.code, currency,
     tick: 0, rng: (seed ^ 0x9e3779b9) >>> 0, nextId: 1, playerId: "p.player", people: P, households, businesses, positions, containers,
-    ledger: ledger.state, receipts: {}, receiptOrder: [], log: [], facts, decisions: [], skip: null, speed: 1, daily: {},
+    ledger: ledger.state, receipts: {}, receiptOrder: [], log: [], facts, decisions: [], debts: [], skip: null, speed: 1, daily: {},
     fidelity: { fine: 0, coarseDays: 0 }, externalAccount: external, createdTick: 0,
   };
   for (const p of Object.values(P)) {

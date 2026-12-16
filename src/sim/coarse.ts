@@ -10,7 +10,10 @@ import { TICKS_PER_DAY, TICKS_PER_HOUR, dateTimeOf, tickAt } from "../core/time"
 import { ITEMS, SKUS } from "../items/defs";
 import { ageContainer, addItems, countItem, isSpoiled, moveItems, type Container } from "../items/inventory";
 import type { Game } from "./game";
-import { clamp, practice, skillLevel, KCAL_FULL } from "./people";
+import { clamp, practice, skillLevel } from "./people";
+import { bmr } from "./body";
+import { healthCoarseDay, unfitForWork } from "./health";
+import { ageOn } from "../core/time";
 import type { Person } from "./types";
 import { payShift, walkInHour, runDailyJobs, shopIsOpen } from "./economy";
 import { remember } from "./actions";
@@ -88,6 +91,7 @@ export function coarseDay(g: Game): void {
   const day0 = dateTimeOf(t0).day;
   // Hour by hour for schedules, shops and daily jobs.
   const worked: Record<string, boolean> = {};
+  const manual: Record<string, boolean> = {};
   for (let h = 1; h <= 24; h++) {
     s.tick = t0 + h * TICKS_PER_HOUR;
     const dt = dateTimeOf(s.tick);
@@ -107,6 +111,13 @@ export function coarseDay(g: Game): void {
       if (!pos.shift.days.includes(dt.dow) || dt.day !== dateTimeOf(t0 + TICKS_PER_HOUR * h - 1).day) continue;
       if (dt.hourF < pos.shift.end) continue;
       worked[pos.id] = true;
+      if (unfitForWork(p, s.tick)) {
+        // A sick day: the shift is not worked and not paid.
+        p.counters.sickDays = (p.counters.sickDays ?? 0) + 1;
+        if (p.isPlayer) g.log(`You were too ill to work your shift as ${pos.title.toLowerCase()}.`, "work");
+        continue;
+      }
+      if (pos.station === "bench_work" || pos.station === "crates") manual[p.id] = true;
       const minutes = Math.round((pos.shift.end - pos.shift.start) * 60);
       const lvl = skillLevel(p.skills[pos.skill]);
       const output = pos.station === "bench_work" ? Math.floor(((38 + 11 * lvl) * 0.85 * minutes) / 60) : 0;
@@ -124,21 +135,30 @@ export function coarseDay(g: Game): void {
       }
     }
   }
-  // Eating, needs and ageing.
+  // Eating: each person eats what their body burns, if the household has it.
+  const fed: Record<string, boolean> = {};
   for (const hh of Object.values(s.households)) {
     if (!hh.homeId) continue;
     const cs = householdFood(g, hh.id);
     for (const m of hh.members) {
       const p = s.people[m]!;
-      const eaten = eatFrom(cs, 2100);
-      const deficit = 2100 - eaten;
-      p.needs.kcal = clamp(1300 - deficit, -1500, KCAL_FULL);
-      if (deficit > 300) {
+      if (p.away) continue;
+      fed[m] = true;
+      const want = Math.round(bmr(p.body, ageOn(p.birth, day0)) * (manual[m] ? 1.7 : 1.45));
+      const eaten = eatFrom(cs, want);
+      const deficit = want - eaten;
+      healthCoarseDay(g, p, eaten, eaten > want * 0.8 ? 2 : 0, !!manual[m]);
+      if (deficit > 500) {
         remember(p, s.tick, "Went hungry — there wasn't enough food at home.", -4);
         if (p.isPlayer) g.log("You went hungry yesterday: not enough food at home.", "warn");
       }
       p.counters.meals = (p.counters.meals ?? 0) + Math.round(eaten / 650);
     }
+  }
+  // People who live elsewhere (or are away) look after themselves.
+  for (const p of Object.values(s.people)) {
+    if (fed[p.id]) continue;
+    healthCoarseDay(g, p, Math.round(bmr(p.body, ageOn(p.birth, day0)) * 1.45), 1, false);
   }
   for (const p of Object.values(s.people)) {
     const n = p.needs;

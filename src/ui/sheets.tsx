@@ -11,6 +11,8 @@ import type { Intent, Receipt } from "../sim/types";
 import { basketTotal, distToFurn, fmtTime, kitchenSources, missingFor, shelfStock, shiftText, daysText, verbsFor, cap } from "../sim/actions";
 import { cashierOnDuty, shiftWindow, shopIsOpen } from "../sim/economy";
 import { meters } from "../sim/people";
+import { OUTFITS, comfortLow } from "../sim/body";
+import { formatTemp } from "../world/weather";
 import { Sheet, Stepper } from "./parts";
 import { C } from "./theme";
 
@@ -213,7 +215,7 @@ export function SleepSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
     }
     return null;
   }).filter(Boolean).sort((a, b) => a!.t - b!.t)[0];
-  const energy = Math.round(meters(p.needs).energy);
+  const energy = Math.round(meters(p).energy);
   return (
     <Sheet title="Bed" sub={`Energy ${energy}% · it's ${fmtTime(g.state.tick)}`} onClose={() => ui.open(null)} accent={C.life}>
       <div className="card">
@@ -345,9 +347,29 @@ export function MenuSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
   if (f.kind === "wardrobe") {
     const shirts = ["#85536D", "#D77C64", "#BD8652", "#648E61", "#568C86", "#729DBF", "#A38AC3", "#D5A34F"];
     return (
-      <Sheet title="Wardrobe" sub="Your own clothes" onClose={() => ui.open(null)} accent={C.life}>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          {shirts.map((c) => <button key={c} aria-label={`Shirt ${c}`} onClick={() => { p.look.shirt = c; ui.toast("You changed your shirt."); }} style={{ width: 52, height: 52, borderRadius: 14, background: c, border: p.look.shirt === c ? `3px solid ${C.ink}` : `1px solid ${C.border}` }} />)}
+      <Sheet title="Wardrobe" sub={`Outside: ${formatTemp(g.weather().tempC, g.state.country === "US")}, ${g.weather().label.toLowerCase()}`} onClose={() => ui.open(null)} accent={C.life}>
+        <div className="card">
+          <h3>What to wear</h3>
+          {p.wardrobe.map((k) => {
+            const o = OUTFITS[k]!;
+            const on = p.outfit.name === o.name;
+            return (
+              <div className="row" key={k}>
+                <div className="emoji">{o.warmth >= 35 ? "🧥" : o.rainproof ? "🌂" : o.warmth >= 15 ? "🧶" : "👕"}</div>
+                <div className="grow">
+                  <div className="t1">{o.name}</div>
+                  <div className="t2">Comfortable down to about {formatTemp(comfortLow(o.warmth) - 3, g.state.country === "US")}{o.rainproof ? " · keeps the rain off" : ""}</div>
+                </div>
+                {on ? <span className="tag good">wearing</span> : <button className="btn small primary" onClick={() => ui.act({ type: "dress", actor: p.id, furn: f.id, outfit: k })}>Wear</button>}
+              </div>
+            );
+          })}
+        </div>
+        <div className="card">
+          <h3>Shirt colour</h3>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+            {shirts.map((c) => <button key={c} aria-label={`Shirt ${c}`} onClick={() => { p.look.shirt = c; ui.toast("You changed your shirt."); }} style={{ width: 52, height: 52, borderRadius: 14, background: c, border: p.look.shirt === c ? `3px solid ${C.ink}` : `1px solid ${C.border}` }} />)}
+          </div>
         </div>
       </Sheet>
     );

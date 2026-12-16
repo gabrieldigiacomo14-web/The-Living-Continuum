@@ -63,7 +63,13 @@ const source = `${bundle}\nexport default __lc.default;\n`;
 const bytes = Buffer.byteLength(source);
 fs.writeFileSync(path.join(outDir, "game.js"), source);
 console.log(`bundle: ${(bytes / 1024).toFixed(1)} KiB in ${Date.now() - t0} ms`);
-if (bytes > 512 * 1024) throw new Error(`bundle is ${bytes} bytes; Yumina studio's file limit is 512 KiB`);
+// Size budgets, from research/notes/yumina-packaging.md (Yumina OSS a302f566):
+// the whole world save is limited to 10 MiB; above about 4.5 MiB of source the
+// editor drops the precompiled code to fit; some editor tooling (live
+// co-editing, the assistant's syntax scan) gives up on a single file over
+// 512 KiB but nothing rejects it.
+const BUDGET = { sourceWarn: 4.5 * 1024 * 1024, worldMax: 9.5 * 1024 * 1024, growthWarn: 0.15 };
+if (bytes > BUDGET.sourceWarn) console.warn(`WARNING: bundle is ${(bytes / 1048576).toFixed(2)} MiB; above 4.5 MiB Yumina's editor saves without the precompiled code.`);
 
 // ── World definition ───────────────────────────────────────────────────
 const json = (id, defaultValue, description) => ({ id, name: id, type: "json", defaultValue, description, aiAccess: "none", category: "custom" });
@@ -155,4 +161,22 @@ if (!args.has("--no-yumina")) {
 
 const outPath = path.join(outDir, "living-continuum.world.json");
 fs.writeFileSync(outPath, JSON.stringify(world));
-console.log(`wrote ${path.relative(root, outPath)} (${(fs.statSync(outPath).size / 1024).toFixed(1)} KiB), version ${pkg.version ?? "0"}`);
+const worldBytes = fs.statSync(outPath).size;
+console.log(`wrote ${path.relative(root, outPath)} (${(worldBytes / 1024).toFixed(1)} KiB), version ${pkg.version ?? "0"}`);
+
+// Size report and regression check against the committed baseline.
+const baselinePath = path.join(root, "tools/size-baseline.json");
+const sizes = { bundleBytes: bytes, compiledBytes: world.rootComponent.compiled ? world.rootComponent.compiled.code.length : null, worldBytes };
+fs.writeFileSync(path.join(outDir, "size-report.json"), JSON.stringify(sizes, null, 2));
+if (worldBytes > BUDGET.worldMax) throw new Error(`world file is ${(worldBytes / 1048576).toFixed(2)} MiB; Yumina refuses a world save over 10 MiB`);
+console.log(`size budget: world ${(100 * worldBytes / BUDGET.worldMax).toFixed(1)}% of 9.5 MiB, bundle ${(100 * bytes / BUDGET.sourceWarn).toFixed(1)}% of the 4.5 MiB editor threshold`);
+if (process.argv.includes("--update-size-baseline")) {
+  fs.writeFileSync(baselinePath, JSON.stringify(sizes, null, 2) + "\n");
+  console.log("size baseline updated");
+} else if (fs.existsSync(baselinePath)) {
+  const base = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+  for (const k of ["bundleBytes", "worldBytes"]) {
+    const growth = (sizes[k] - base[k]) / base[k];
+    if (growth > BUDGET.growthWarn) console.warn(`WARNING: ${k} grew ${(growth * 100).toFixed(0)}% since the recorded baseline (${base[k]} -> ${sizes[k]}). If intended, rerun with --update-size-baseline.`);
+  }
+}

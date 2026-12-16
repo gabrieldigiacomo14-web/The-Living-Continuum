@@ -2,7 +2,34 @@
 
 Updated 2026-12-16 · branch `claude/eager-fermi-lqnq29`
 
-## Checkpoint: first playable neighbourhood
+## Checkpoint 2: a body, health and weather
+
+Built on the first neighbourhood below, without replacing any of it.
+
+- **Energy and weight.** Food goes to the stomach, is absorbed over a couple of hours, and tops up a short-term pool. Below that, body fat pays for the day; a surplus is stored. Weight changes over weeks, not meals. Burn depends on the person (weight, height, age, sex) and on what they are doing.
+- **Sleep debt, stamina, comfort.** Short nights add up and are repaid by long ones. Running drains stamina. Weather (temperature, rain, snow, by season) and the outfit you wear decide whether you are cold, wet, comfortable or hot.
+- **Conditions with causes.** Colds, flu, food poisoning, cuts, burns, infected wounds, sprains, back strain, headaches, heat exhaustion. Each has stages and symptoms and a recorded cause (who you caught it from, what you ate, what you were doing). First aid and medicines work for a stated time. NPCs get ill and stay home from work.
+- **Emergencies.** A collapse ends in a hospital stay with a bill. What you cannot pay becomes a debt collected monthly.
+- **Screens.** The Life tab shows a body card (conditions, pain, medicines, weight, sleep debt, stamina, general health, comfort, weather, debts). The wardrobe lets you change outfit and shows the temperature each one suits.
+- **Saves.** Schema 2; schema 1 saves load and continue.
+
+**Not yet in the game:** a way to buy medicines or see a doctor. The engine supports both (`use_item`, `diagnose`, prescriptions) and tests cover them, but the pharmacy and clinic arrive with the neighbourhood expansion.
+
+### Evidence for checkpoint 2
+
+| Check | Command | Result | Scope |
+|---|---|---|---|
+| Typecheck | `npm run typecheck` | pass | static |
+| Unit tests | `npm test` | 37/37 (20 engine, 16 body and health, 1 smoke run) | Node |
+| Build | `node tools/build.mjs` | bundle 242.9 KiB, world 504.2 KiB (5% of the size budget); real compiler, run-time evaluation and schema accept it | Node + Yumina toolchain |
+| Playthrough, phone 390×844, touch | `node tests/browser/yumina-e2e.mjs --viewport mobile` | 18/18 | real self-hosted Yumina, headless Chromium |
+| Playthrough, landscape 844×390, touch | `… --viewport landscape` | 18/18 | same |
+| Playthrough, desktop 1280×800 | `… --viewport desktop` | 18/18 | same |
+| Card mounts in WebKit at a phone viewport | manual probe, see research/notes/yumina-packaging.md | reached character creation | Playwright WebKit on Linux. **Not** iOS Safari; the full playthrough has not been run in WebKit |
+
+A ten-day run at full detail was used to tune rates: weights stayed within about 1 kg, there were a few colds, cuts and burns, and nobody was hospitalised. This was a tuning probe, not a kept test.
+
+## Checkpoint 1: first playable neighbourhood
 
 A world JSON built from this repository imports into the **real self-hosted Yumina OSS host** (v0.0.89.0, commit `a302f566`) through its own importer. There the first milestone was played end to end with real touch and mouse input in headless Chromium.
 
@@ -43,18 +70,9 @@ A world JSON built from this repository imports into the **real self-hosted Yumi
   - a minimap, businesses and their balances, learned history, and simulation fidelity counters.
 - Saves happen hourly, after purchases, at the end of skips, when the app is hidden, and on demand. Save and exit to the title, then continue.
 
-### Evidence
+### What the playthrough checks
 
-| Check | Command | Result | Scope |
-|---|---|---|---|
-| Typecheck | `npm run typecheck` | pass | static |
-| Unit tests | `npm test` | 21/21 pass (20 engine tests + a 30-hour smoke run) | Node |
-| Build | `node tools/build.mjs` | bundle about 204 KiB; the **real** `compileRootComponent` stamps it; the run-time `cardCodeBody` evaluates to a component; the **real** `worldDefinitionSchema` accepts the world | Node + Yumina toolchain |
-| Playthrough, 390×844 phone emulation, touch | `node tests/browser/yumina-e2e.mjs --viewport mobile` | 18/18 | real self-hosted Yumina, headless Chromium |
-| Playthrough, 844×390 landscape, touch | `… --viewport landscape` | 18/18 | same |
-| Playthrough, 1280×800 desktop, mouse and keyboard | `… --viewport desktop` | 18/18 | same |
-
-The playthrough checks:
+The same 18 steps ran at checkpoint 1 and again at checkpoint 2 (table above):
 
 - New life; the clock runs at 1× and pause stops it; direct control moves the player continuously.
 - Throwing out spoiled milk; eating at home.
@@ -94,8 +112,8 @@ The playthrough checks:
 - **Saves:** save size grows with history; the history logs are capped (220 transactions, 80 receipts). A save is about 100–200 KB, well under the 5 MB variable limit. The A/B design keeps the previous save if a write fails before the manifest. Host-side atomicity is not claimed.
 - **Economy:** rent and pensions are paid from or to the external account; wages are paid from business accounts that earn from outside customers. Prices use one US price level; the other countries in `money.ts` are defined but not playable.
 - **Depth not yet built:**
-  - health and body weight (CDDA `stored_kcal`), injuries, temperature;
-  - tool quality and item wear;
+  - a clinic and pharmacy on the map, so conditions can be treated in play;
+  - individual items with condition, nested containers, tool quality and wear;
   - more than one shop and workplace;
   - transport beyond the map;
   - aging, death and succession;
@@ -104,12 +122,13 @@ The playthrough checks:
 
 ## Next tasks (in order)
 
-1. On a real iPhone, import `dist/living-continuum.world.json` into yumina.io and record what happens. This needs the owner, or an account and device.
-2. Health, body reserves and illness, following the CDDA notes, so that hunger and sleep debt have physical consequences beyond mood.
-3. A second workplace and shop, and a bus to downtown as an aggregate destination; job search and quitting.
-4. Aging, a birthday celebration event, and household changes (moving out, partners), leading towards succession (Phase 7).
-5. Performance profiling at 30× with more NPCs, and a WebKit run of the playthrough (Playwright WebKit if available).
-6. An accessibility pass: measured contrast, larger touch targets in landscape, VoiceOver labels.
+1. Items and containers: individual possessions with condition and ownership beside fungible stacks; weight and volume limits; fridge and freezer; tools with qualities.
+2. Skills and proficiencies, generalised activities with resume, recipes with tools and alternatives, repair and maintenance.
+3. Movement and interaction polish: control independent of simulation speed, acceleration, doors.
+4. Neighbourhood expansion: clinic, pharmacy, café, hardware store with workshop, library, more homes and people; job search, applications, quitting, calling in sick.
+5. NPC initiative, named counterparties in place of the external account, AI dialogue and free-form actions with contract tests, visuals, the WebKit playthrough, aging and histories.
+
+Needs the owner: a real iPhone and yumina.io test of `dist/living-continuum.world.json`; the licence decision (deferred by the owner).
 
 ## How to resume
 

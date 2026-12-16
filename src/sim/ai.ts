@@ -15,6 +15,7 @@ import type { Intent, Person, Plan, Step } from "./types";
 import { kitchenSources, missingFor, mayUseIn } from "./actions";
 import { shiftWindow, shopIsOpen } from "./economy";
 import { npcChat } from "./dialogue";
+import { bodyMods, unfitForWork } from "./health";
 
 interface Option {
   score: number;
@@ -73,7 +74,7 @@ export function think(g: Game, p: Person): void {
   const s = g.state;
   const t = s.tick;
   const dt = dateTimeOf(t);
-  const m = meters(p.needs);
+  const m = meters(p);
   const opts: Option[] = [];
   const jitter = () => g.rng.range(0, 4);
   const home = p.homeId;
@@ -89,6 +90,14 @@ export function think(g: Game, p: Person): void {
     const win = shiftWindow(g, pos, t) ?? shiftWindow(g, pos, t + leadTicks);
     if (!win || t >= win.end - 5 * TICKS_PER_MINUTE) continue;
     if (p.isPlayer && !s.skip) continue;
+    if (unfitForWork(p, t)) {
+      if ((p.counters.sickDay ?? -1) !== dt.day) {
+        p.counters.sickDay = dt.day;
+        p.counters.sickDays = (p.counters.sickDays ?? 0) + 1;
+        g.log(`${p.first} ${p.last} stayed home sick.`, "social");
+      }
+      continue;
+    }
     opts.push({ score: 95, label: "Go to work", make: () => plan(`Going to work`, `Shift ${pos.title} starts at ${pos.shift.start}:00`, [go(station, g, p), doI({ type: "work", actor: p.id, position: pos.id })]) });
   }
 
@@ -121,8 +130,8 @@ export function think(g: Game, p: Person): void {
   }
 
   // Hunger.
-  if (m.hunger < 55) {
-    const urgency = 35 + (55 - m.hunger) * 1.3;
+  if (m.hunger < 64 && p.body.stomachMl < 800 && bodyMods(p, t).appetite > 0.4) {
+    const urgency = 35 + (62 - m.hunger) * 1.3;
     const fromBag = edibleIn(g, p.bagId);
     if (fromBag) opts.push({ score: urgency + 6, label: "Eat", make: () => plan(`Eating`, "Hungry; has food", [doI({ type: "eat", actor: p.id, container: p.bagId, item: fromBag })]) });
     else if (home) {

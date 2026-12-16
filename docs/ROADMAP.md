@@ -20,7 +20,13 @@ All phases are sequential where dependencies require; independent research may r
 - Phase 0 is done: see the research notes and D010–D016.
 - The first vertical slice below is playable and passes end to end in the real self-hosted Yumina host on three viewports. It has not been tested on a real device.
 - Phases 1 and 2 are covered at slice scope.
-- Phases 3 and 4 have begun: recipes, spoilage, skills, NPC schedules, relationships and memories.
+- Phase 3 is under way, in this order:
+  1. physiology, health and weather — **done** (STATUS checkpoint 2, D019–D023);
+  2. items and containers — next;
+  3. skills, activities, crafting, repair and maintenance;
+  4. movement and interaction quality.
+- Phase 4 has begun: NPC schedules, relationships, memories, illness and sick days.
+- After Phase 3: neighbourhood and employment, NPC initiative, economic provenance, AI dialogue and free-form actions, visuals, packaging and performance, aging and histories.
 
 Details are in [STATUS.md](STATUS.md).
 

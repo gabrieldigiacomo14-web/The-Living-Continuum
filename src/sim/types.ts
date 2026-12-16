@@ -6,7 +6,7 @@ import type { Container } from "../items/inventory";
 import type { LedgerState } from "../economy/ledger";
 import type { Point } from "../world/nav";
 
-export const SAVE_SCHEMA = 1;
+export const SAVE_SCHEMA = 2;
 
 export type NeedKey = "hunger" | "thirst" | "energy" | "hygiene" | "bladder" | "fun" | "social";
 
@@ -28,6 +28,79 @@ export interface Needs {
   social: number;
   /** Minutes awake since last proper sleep. */
   awakeMinutes: number;
+}
+
+/** An illness or injury a person currently has. Data for each kind is in health.ts. */
+export interface Condition {
+  id: string;
+  /** Key into CONDITIONS. */
+  def: string;
+  start: number;
+  /** Index of the current stage. */
+  stage: number;
+  /** Hours of the current stage still to run (healing can speed or slow this). */
+  left: number;
+  /** 0.4 mild … 1.3 bad: scales symptoms. */
+  severity: number;
+  /** Whether the person knows what it is (obvious, self-evident with time, or diagnosed). */
+  known: boolean;
+  /** Where it came from: "contact:p.cashier", "food:milk_cup", "work:lifting", "community"… */
+  cause: string;
+  /** Care given: key → tick ("cleaned", "bandaged", "braced", "cooled"). */
+  care: Record<string, number>;
+  /** Hours of a prescribed course completed (antibiotics, antivirals). */
+  course: number;
+}
+
+/**
+ * The physical body. Fast feelings (hunger, tiredness) live in Needs; the
+ * slow reserves and states they draw on live here, following CDDA's split
+ * between hunger and stored calories, sleepiness and sleep deprivation,
+ * stamina and fitness, daily health and lifestyle.
+ */
+export interface Body {
+  heightCm: number;
+  /** Lean mass, kg. */
+  leanKg: number;
+  /** Fat reserve, kcal (7700 kcal ≈ 1 kg). */
+  fatKcal: number;
+  /** Constant term of the resting-metabolism equation for this person. */
+  bmrOffset: number;
+  /** Food energy eaten but not yet absorbed, kcal. */
+  stomachKcal: number;
+  /** Volume in the stomach, ml. */
+  stomachMl: number;
+  /** 0 spent … 100 fresh. Short bursts of effort. */
+  stamina: number;
+  /** Accumulated sleep shortfall, hours. */
+  sleepDebt: number;
+  /** Long-term health, −100 … 100. Moves slowly with diet, sleep and exercise. */
+  lifestyle: number;
+  /** Thermal comfort: −100 freezing … 0 comfortable … 100 overheated. */
+  temp: number;
+  /** 0 dry … 100 soaked. */
+  wet: number;
+  /** Medication in effect: kind → tick it wears off. */
+  meds: Record<string, number>;
+  conditions: Condition[];
+  /** Condition kind → tick until which the person cannot catch it again. */
+  immunity: Record<string, number>;
+  /** Vaccine kind → tick until which it protects. */
+  vaccines: Record<string, number>;
+  /** Tallies since the last daily review. */
+  today: { kcalIn: number; kcalOut: number; activeMin: number; healthy: number; sleepMin: number };
+  /** Tick of the last proper meal. */
+  lastMeal: number;
+  /** Recent weigh-ins for the Life screen: [day, kg]. */
+  weightLog: Array<[number, number]>;
+}
+
+/** What a person is wearing, as far as the weather is concerned. */
+export interface Outfit {
+  name: string;
+  /** CDDA-style warmth: each 10 points makes air 6 °C colder comfortable. */
+  warmth: number;
+  rainproof: boolean;
 }
 
 export interface Moodlet {
@@ -87,6 +160,10 @@ export interface Activity {
   wakeAt?: number;
   /** Accumulated fractional progress (parcels sorted, etc.). */
   progress?: number;
+  /** For eating: how far gone the food was (0 fresh … 1 spoiled) when it was picked up. */
+  stale?: number;
+  /** Exertion as a multiple of resting metabolism (sleep 0.95, desk 1.4, manual work 2.6, running 8). */
+  met?: number;
 }
 
 export type StepGo = { kind: "go"; x: number; y: number; furn?: string; run?: boolean; label?: string; /** Set once a walk for this step has started. */ walked?: boolean };
@@ -124,6 +201,12 @@ export interface Person {
   traits: Traits;
   skills: Record<SkillKey, number>;
   needs: Needs;
+  body: Body;
+  outfit: Outfit;
+  /** Outfits this person owns (keys into OUTFITS); kept in their wardrobe. */
+  wardrobe: string[];
+  /** Prescriptions a doctor has written and not yet filled: item → units. */
+  prescriptions: Record<string, number>;
   moodlets: Moodlet[];
   /** Container id of what they carry. */
   bagId: string;
@@ -236,7 +319,9 @@ export type Intent =
   | { type: "use"; id?: string; actor: string; furn: string; verb: UseVerb; until?: number }
   | { type: "take"; id?: string; actor: string; container: string; item: string; qty: number }
   | { type: "store"; id?: string; actor: string; container: string; item: string; qty: number }
-  | { type: "eat"; id?: string; actor: string; container: string; item: string }
+  | { type: "eat"; id?: string; actor: string; container: string; item: string; /** Eat it even though it has spoiled. */ force?: boolean }
+  | { type: "use_item"; id?: string; actor: string; container: string; item: string }
+  | { type: "dress"; id?: string; actor: string; furn: string; outfit: string }
   | { type: "cook"; id?: string; actor: string; furn: string; recipe: string }
   | { type: "buy"; id?: string; actor: string; shop: string; lines: Array<{ sku: string; qty: number }> }
   | { type: "talk"; id?: string; actor: string; target: string; topic: TalkTopic }
@@ -288,6 +373,18 @@ export interface Decision {
   expires: number;
 }
 
+/** Money owed after a charge that could not be paid in full. Collected monthly. */
+export interface Debt {
+  id: string;
+  debtor: string;
+  /** Ledger account that is owed. */
+  creditor: string;
+  creditorName: string;
+  amount: number;
+  memo: string;
+  since: number;
+}
+
 export interface SkipTarget {
   /** Stop when the clock reaches this tick. */
   until: number;
@@ -320,6 +417,7 @@ export interface GameState {
   log: LogEntry[];
   facts: HistoryFact[];
   decisions: Decision[];
+  debts: Debt[];
   skip: SkipTarget | null;
   /** Ticks per real-time step multiplier chosen by the player (0 = paused). */
   speed: number;

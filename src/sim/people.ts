@@ -3,27 +3,14 @@
 // Units follow CDDA's lead (stored calories, millilitres of water, minutes
 // awake) but the values are tuned for a compressed modern day.
 
-import type { Activity, Needs, NeedKey, Person, SkillKey } from "./types";
+import type { NeedKey, Person, SkillKey } from "./types";
 import { TICKS_PER_HOUR } from "../core/time";
+import { KCAL_FULL, WATER_FULL, clamp, metFor, satiety } from "./body";
+import { bodyMods, type BodyMods } from "./health";
 
-export const KCAL_FULL = 2400;
-export const WATER_FULL = 2400;
-
-/** Exertion multiplier per activity (CDDA activity levels 0.85 … 10). */
-export function exertion(a: Activity | null, moving: boolean, running: boolean): number {
-  if (moving) return running ? 4 : 2;
-  if (!a) return 1;
-  switch (a.kind) {
-    case "sleep": return 0.85;
-    case "work": return a.position?.includes("sorter") ? 2.4 : 1.6;
-    case "cook": case "shower": case "restock": return 1.5;
-    case "sit": case "watch_tv": case "read": case "computer": case "talk": case "wait": return 0.95;
-    default: return 1;
-  }
-}
+export { KCAL_FULL, WATER_FULL, clamp };
 
 export interface NeedRates {
-  kcal: number;
   water: number;
   energy: number;
   hygiene: number;
@@ -32,15 +19,17 @@ export interface NeedRates {
   social: number;
 }
 
-/** Change per game hour for a person in their current state. */
-export function needRates(p: Person): NeedRates {
+/**
+ * Change per game hour for a person in their current state. Food energy is
+ * not here: metabolism runs in body.ts (stomach, short-term pool, fat).
+ */
+export function needRates(p: Person, mods?: BodyMods): NeedRates {
   const a = p.activity;
-  const ex = exertion(a, p.moving, p.running);
+  const ex = metFor(p) / 1.2;
   const asleep = a?.kind === "sleep";
   const r: NeedRates = {
-    kcal: -85 * ex, // ≈ 2000–2400 kcal over an ordinary day
-    water: asleep ? -45 : -95 * Math.max(1, ex * 0.8),
-    energy: asleep ? 12.5 : -(5.2 + 1.1 * Math.max(0, ex - 1)),
+    water: (asleep ? -45 : -95 * Math.max(1, ex * 0.8)) * (mods?.thirst ?? 1),
+    energy: asleep ? 12.5 * (mods?.sleep ?? 1) * (a?.furn ? 1 : 0.6) : -(5.2 + 1.1 * Math.max(0, ex - 1) + (mods?.energyDrain ?? 0)),
     hygiene: asleep ? -1.2 : -3.2 * Math.max(1, ex * 0.8),
     bladder: asleep ? 3 : 6,
     fun: asleep ? 0 : -4,
@@ -51,7 +40,7 @@ export function needRates(p: Person): NeedRates {
     case "watch_tv": r.fun = 22; break;
     case "read": r.fun = 14 + 6 * p.traits.curiosity; break;
     case "computer": r.fun = 16; break;
-    case "sit": r.fun = a.furn?.startsWith("park") ? 18 : 3; r.energy = -2; break;
+    case "sit": r.fun = a.furn?.startsWith("park") ? 18 : 3; r.energy = -2 - (mods?.energyDrain ?? 0); break;
     case "talk": r.social = 30; r.fun = 6; break;
     case "work": r.fun = -6 + 4 * p.traits.diligence; break;
     case "away": r.fun = 2; r.social = 6; break;
@@ -60,16 +49,11 @@ export function needRates(p: Person): NeedRates {
   return r;
 }
 
-export function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-/** Applies `ticks` worth of need change. */
-export function decayNeeds(p: Person, ticks: number): void {
+/** Applies `ticks` worth of need change (everything except food energy). */
+export function decayNeeds(p: Person, ticks: number, tick: number): void {
   const h = ticks / TICKS_PER_HOUR;
-  const r = needRates(p);
+  const r = needRates(p, bodyMods(p, tick));
   const n = p.needs;
-  n.kcal = clamp(n.kcal + r.kcal * h, -1500, KCAL_FULL + 600);
   n.water = clamp(n.water + r.water * h, -1200, WATER_FULL + 400);
   n.energy = clamp(n.energy + r.energy * h, 0, 100);
   n.hygiene = clamp(n.hygiene + r.hygiene * h, 0, 100);
@@ -81,9 +65,10 @@ export function decayNeeds(p: Person, ticks: number): void {
 }
 
 /** 0–100 meter values for display and for AI utility. */
-export function meters(n: Needs): Record<NeedKey, number> {
+export function meters(p: Person): Record<NeedKey, number> {
+  const n = p.needs;
   return {
-    hunger: clamp((n.kcal / KCAL_FULL) * 100, 0, 100),
+    hunger: satiety(p),
     thirst: clamp((n.water / WATER_FULL) * 100, 0, 100),
     energy: n.energy,
     hygiene: n.hygiene,
@@ -99,7 +84,7 @@ export const NEED_LABELS: Record<NeedKey, string> = {
 
 /** Mood −100…100: need pressure plus moodlets (morale-like). */
 export function mood(p: Person, tick: number): number {
-  const m = meters(p.needs);
+  const m = meters(p);
   let v = 10;
   const pen = (x: number, w: number) => (x < 50 ? ((50 - x) / 50) ** 1.5 * w : 0);
   v -= pen(m.hunger, 45) + pen(m.thirst, 35) + pen(m.energy, 40) + pen(m.hygiene, 20) + pen(m.bladder, 30) + pen(m.fun, 22) + pen(m.social, 18);
@@ -110,6 +95,11 @@ export function mood(p: Person, tick: number): number {
     if (ml.until < tick) continue;
     if (ml.value > 0) pos += ml.value * ml.value;
     else neg += ml.value * ml.value;
+  }
+  // The body's own complaints (pain, illness, cold, lost sleep) combine the same way.
+  for (const f of bodyMods(p, tick).feelings) {
+    if (f.value > 0) pos += f.value * f.value;
+    else neg += f.value * f.value;
   }
   v += Math.sqrt(pos) - Math.sqrt(neg);
   return clamp(Math.round(v), -100, 100);
@@ -147,7 +137,7 @@ export function skillProgress(xp: number): number {
 export function focus(p: Person, tick: number): number {
   const e = p.needs.energy;
   const md = mood(p, tick);
-  return clamp(0.55 + e / 220 + md / 250, 0.4, 1.3);
+  return clamp((0.55 + e / 220 + md / 250) * bodyMods(p, tick).focus, 0.3, 1.3);
 }
 
 export function practice(p: Person, skill: SkillKey, minutes: number, tick: number): boolean {

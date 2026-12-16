@@ -129,12 +129,12 @@ try {
   const cupboard = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "cupboard" && f.buildingId === window.__lc.g.player.homeId).id);
   await useFurniture(cupboard, ".lc .sheet");
   await shot("03-cupboard");
-  const kcalBefore = await S(() => window.__lc.g.player.needs.kcal);
+  const kcalBefore = await S(() => window.__lc.g.player.needs.kcal + window.__lc.g.player.body.stomachKcal);
   const eatBtn = frame.locator(".lc .sheet button", { hasText: /^Eat$/ }).first();
   if (await eatBtn.count()) {
     await eatBtn.click();
     await until(() => !window.__lc.g.player.activity, null, 60000, "finish eating");
-    const kcalAfter = await S(() => window.__lc.g.player.needs.kcal);
+    const kcalAfter = await S(() => window.__lc.g.player.needs.kcal + window.__lc.g.player.body.stomachKcal);
     step("eat at home", kcalAfter > kcalBefore, `kcal ${Math.round(kcalBefore)} → ${Math.round(kcalAfter)}`);
   } else {
     step("eat at home", false, "no edible item offered");
@@ -212,10 +212,10 @@ try {
     const meal = await S(() => window.__lc.g.state.containers[window.__lc.g.player.bagId].stacks.map((x) => x.item));
     step("cook dinner from real ingredients", meal.some((m) => m.startsWith("meal_")), `bag: ${meal.join(", ")}`);
     await frame.locator(".lc .tabs button", { hasText: "Assets" }).click();
-    const k0 = await S(() => window.__lc.g.player.needs.kcal);
+    const k0 = await S(() => window.__lc.g.player.needs.kcal + window.__lc.g.player.body.stomachKcal);
     await frame.locator(".lc .sheet button", { hasText: /^Eat$/ }).first().click();
     await until(() => window.__lc.g.player.activity?.kind !== "eat", null, 90000, "dinner");
-    const k1 = await S(() => window.__lc.g.player.needs.kcal);
+    const k1 = await S(() => window.__lc.g.player.needs.kcal + window.__lc.g.player.body.stomachKcal);
     step("eat dinner", k1 > k0 + 200, `kcal ${Math.round(k0)} → ${Math.round(k1)}`);
   } else {
     step("cook dinner from real ingredients", false, "no recipe available");
@@ -223,8 +223,10 @@ try {
   }
   const toilet = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "toilet" && f.buildingId === window.__lc.g.player.homeId).id);
   await useFurniture(toilet, ".lc .chip");
+  await until(() => window.__lc.g.player.activity?.kind === "toilet" || window.__lc.g.player.needs.bladder < 5, null, 60000, "reach the toilet").catch(() => {});
   await until(() => window.__lc.g.player.activity?.kind !== "toilet", null, 60000, "toilet");
-  step("use the toilet", (await S(() => window.__lc.g.player.needs.bladder)) < 20);
+  const bl = await S(() => ({ b: window.__lc.g.player.needs.bladder, a: window.__lc.g.player.activity?.kind ?? null, r: window.__lc.g.state.receiptOrder.slice(-3).map((id) => window.__lc.g.state.receipts[id].text) }));
+  step("use the toilet", bl.b < 20, `bladder ${Math.round(bl.b)}; ${JSON.stringify(bl)}`);
 
   // Sleep.
   const bed = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "bed" && f.buildingId === window.__lc.g.player.homeId).id);

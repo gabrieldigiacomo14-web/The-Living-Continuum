@@ -1,7 +1,10 @@
 // The five domain screens. They only read simulation state, except for a
 // few explicit actions that go through the same intent pipeline.
 
-import { TICKS_PER_DAY, ageOn, dateTimeOf, formatDate } from "../core/time";
+import { TICKS_PER_DAY, TICKS_PER_HOUR, ageOn, dateTimeOf, formatDate } from "../core/time";
+import { bmi, bmiWord, lifestyleWord, sleepDebtWord, tempWord, weightKg } from "../sim/body";
+import { CONDITIONS, MEDS, bodyMods, conditionLabel, felt, stageOf } from "../sim/health";
+import { formatTemp } from "../world/weather";
 import { formatMoney } from "../economy/money";
 import { ITEMS, itemName } from "../items/defs";
 import { totalKcal } from "../items/inventory";
@@ -70,7 +73,7 @@ function sub(g: Game, tab: Domain): string {
 function LifeTab({ ui }: { ui: Ui }) {
   const g = ui.g;
   const p = g.player;
-  const m = meters(p.needs);
+  const m = meters(p);
   const md = mood(p, g.state.tick);
   const nextB = g.nextBirthdayTick();
   return (
@@ -92,12 +95,14 @@ function LifeTab({ ui }: { ui: Ui }) {
             <div style={{ width: 34, textAlign: "right", fontSize: 12.5 }} className="muted">{Math.round(m[k])}</div>
           </div>
         ))}
-        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Stored food energy {Math.round(p.needs.kcal)} kcal · awake {Math.floor(p.needs.awakeMinutes / 60)} h {Math.round(p.needs.awakeMinutes % 60)} min</div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Awake {Math.floor(p.needs.awakeMinutes / 60)} h {Math.round(p.needs.awakeMinutes % 60)} min</div>
       </div>
-      {p.moodlets.length ? (
+      <BodyCard ui={ui} />
+      {p.moodlets.length || bodyMods(p, g.state.tick).feelings.length ? (
         <div className="card">
           <h3>On your mind</h3>
           {p.moodlets.map((x) => <div className="row" key={x.key}><div className="grow">{x.label}</div><span className={x.value >= 0 ? "tag good" : "tag bad"}>{x.value >= 0 ? "+" : ""}{x.value}</span></div>)}
+          {bodyMods(p, g.state.tick).feelings.map((x) => <div className="row" key={x.label}><div className="grow">{x.label}</div><span className={x.value >= 0 ? "tag good" : "tag bad"}>{x.value >= 0 ? "+" : ""}{x.value}</span></div>)}
         </div>
       ) : null}
       <div className="card">
@@ -116,6 +121,49 @@ function LifeTab({ ui }: { ui: Ui }) {
         {p.memories.slice(-8).reverse().map((x, i) => <div className="row" key={i}><div className="grow"><div className="t1" style={{ fontWeight: 500 }}>{x.text}</div><div className="t2">{when(g, x.tick)}</div></div></div>)}
       </div>
     </>
+  );
+}
+
+/** The slow side of the body: weight, sleep debt, fitness, what ails you and what to do about it. */
+function BodyCard({ ui }: { ui: Ui }) {
+  const g = ui.g;
+  const p = g.player;
+  const b = p.body;
+  const us = g.state.country === "US";
+  const kg = weightKg(b);
+  const v = bmi(b);
+  const first = b.weightLog[0];
+  const trend = first ? kg - first[1] : 0;
+  const mods = bodyMods(p, g.state.tick);
+  const w = g.weather();
+  const meds = Object.entries(b.meds).filter(([, until]) => until > g.state.tick);
+  const debts = g.state.debts.filter((d) => d.debtor === p.id);
+  return (
+    <div className="card">
+      <h3>Body and health</h3>
+      {felt(p).map((c) => {
+        const d = CONDITIONS[c.def]!;
+        const st = stageOf(c);
+        return (
+          <div className="row" key={c.id}>
+            <div className="emoji">{d.kind === "injury" ? "🩹" : "🤒"}</div>
+            <div className="grow">
+              <div className="t1">{conditionLabel(c)}{st.severe ? <span className="tag bad" style={{ marginLeft: 6 }}>see a doctor</span> : null}</div>
+              <div className="t2">{c.known ? d.care : "You're not sure what it is yet. Rest, and see how it develops — or ask a doctor."}</div>
+              {c.known && Object.keys(c.care).length ? <div className="t2">Care given: {Object.keys(c.care).join(", ")}</div> : null}
+            </div>
+          </div>
+        );
+      })}
+      {mods.pain >= 4 ? <div className="row"><div className="grow">Pain</div><span className="tag bad">{mods.pain >= 20 ? "severe" : mods.pain >= 10 ? "moderate" : "mild"}</span></div> : null}
+      {meds.map(([k, until]) => <div className="row" key={k}><div className="grow">{MEDS[k]?.label ?? k}</div><span className="tag">wears off in {Math.max(1, Math.round((until - g.state.tick) / TICKS_PER_HOUR))} h</span></div>)}
+      <div className="row"><div className="grow"><div className="t1">Weight</div><div className="t2">{bmiWord(v)} · {us ? `${Math.floor(b.heightCm / 30.48)}′${Math.round((b.heightCm / 2.54) % 12)}″` : `${b.heightCm} cm`}{first && Math.abs(trend) >= 0.3 ? ` · ${trend > 0 ? "up" : "down"} ${us ? `${Math.abs(trend * 2.205).toFixed(1)} lb` : `${Math.abs(trend).toFixed(1)} kg`} since you started tracking` : ""}</div></div><b>{us ? `${Math.round(kg * 2.205)} lb` : `${kg.toFixed(1)} kg`}</b></div>
+      <div className="row"><div className="grow"><div className="t1">Sleep</div><div className="t2">{b.sleepDebt >= 3 ? `About ${Math.round(b.sleepDebt)} hours behind` : "No sleep debt"}</div></div><span className={b.sleepDebt >= 8 ? "tag bad" : "tag"}>{sleepDebtWord(b.sleepDebt)}</span></div>
+      <div className="row"><div className="grow"><div className="t1">Stamina</div><div style={{ marginTop: 4 }}><Meter value={b.stamina} color={C.life} /></div></div></div>
+      <div className="row"><div className="grow"><div className="t1">General health</div><div className="t2">Follows what you eat, how you sleep and how much you move, over weeks.</div></div><span className={b.lifestyle <= -12 ? "tag bad" : b.lifestyle >= 12 ? "tag good" : "tag"}>{lifestyleWord(b.lifestyle)}</span></div>
+      <div className="row"><div className="grow"><div className="t1">{tempWord(b.temp)}{b.wet >= 35 ? " and wet" : ""}</div><div className="t2">Wearing {p.outfit.name.toLowerCase()} · outside {formatTemp(w.tempC, us)}, {w.label.toLowerCase()}</div></div><div className="emoji">{w.icon}</div></div>
+      {debts.map((d) => <div className="row" key={d.id}><div className="grow"><div className="t1">Owed to {d.creditorName}</div><div className="t2">{d.memo} · collected on the 15th</div></div><b>{formatMoney(d.amount, g.state.currency)}</b></div>)}
+    </div>
   );
 }
 

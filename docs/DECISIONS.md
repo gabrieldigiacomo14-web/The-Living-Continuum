@@ -29,7 +29,7 @@ Add dated entries with evidence, alternatives, rationale, consequences and statu
 **Options.** (a) Run CDDA itself (C++ → WebAssembly) inside the card; (b) translate selected CDDA source files to TypeScript; (c) implement the mechanics independently in TypeScript, using CDDA as the behavioural reference.
 
 **Evidence.**
-- Yumina OSS v0.0.89.0 (a302f566) runs card code as one transformed script inside a sandbox iframe with `connect-src 'none'`. There is no fetch of external files, and the studio file limit is 512 KiB. WebAssembly and Blob workers do work there (research/notes/yumina-platform.md).
+- Yumina OSS v0.0.89.0 (a302f566) runs card code as one transformed script inside a sandbox iframe with `connect-src 'none'`. There is no fetch of external files. (An earlier version of this entry said the studio has a 512 KiB file limit; that was wrong, see D024.) WebAssembly and Blob workers do work there (research/notes/yumina-platform.md).
 - CDDA is turn-based (1 turn = 1 s) and tile-based. Its game data is about 100 MB of JSON, with renderer, UI and input assumptions throughout. It is CC BY-SA 3.0, so translated code would carry ShareAlike obligations into a public repository whose licence the owner has not yet chosen.
 - The mechanics the game needs (needs on a physical scale, CDDA-like morale, skill XP curves, spoilage, activity actors, catch-up scheduling) are compact enough to re-implement. They are documented in research/notes/cdda-mechanics.md.
 
@@ -51,3 +51,57 @@ Add dated entries with evidence, alternatives, rationale, consequences and statu
 ## D017 — rationale
 
 The short-term energy pool (`needs.kcal`, full ≈ 2400) models stomach and glycogen, not body reserves. A person who skips lunch is hungry by evening, not woken at night by starvation. Body weight and fat reserves (CDDA `stored_kcal`) are a Phase 3 item; until they exist, the thresholds stay lenient and the hunger meter and mood carry the consequence.
+
+## D019 — body energy model (2026-12-16)
+
+Supersedes the D017 stopgap. Energy is now three connected stores, and every kilocalorie is accounted for:
+
+- **Stomach** (`body.stomachKcal`, `stomachMl`): food lands here and is absorbed at about 1.6% per minute.
+- **Short-term pool** (`needs.kcal`, full 2000): what the hunger meter mostly reflects.
+- **Body fat** (`body.fatKcal`, 7700 kcal per kg): when the pool runs low, fat covers a rising share of the burn; a surplus above the pool's full mark is stored.
+
+Burn is basal rate (Mifflin–St Jeor from weight, height, age and sex) × the activity's MET × time. So a missed meal makes a person hungry, a month of under-eating makes them lighter, and overeating shows up on the scale after weeks. Tests check conservation, the missed-meal case and a month of starvation.
+
+Sleep debt is tracked separately from the energy need (a third of an hour per waking hour, repaid at two thirds per sleeping hour). Stamina is a short reserve for running. Thermal comfort compares the weather with what the person wears.
+
+Rejected: a single hunger bar (no weight change, no conservation), and CDDA's full vitamin model (more book-keeping than an ordinary life needs; a daily "healthy eating" score carries the long-term effect instead).
+
+## D020 — health conditions (2026-12-16)
+
+Conditions are data: each has stages with durations, symptoms and modifiers (pain, focus, movement, work output, appetite, sleep quality). Every condition on a person records its cause, so nothing is diagnosed for narrative variety:
+
+- colds and flu come from contact with a contagious person, hourly proximity, or a small daily background exposure that follows the season;
+- food poisoning comes from eating food that was actually spoiled or risky;
+- cuts, burns, sprains and back strain come from cooking, running and lifting, at rates that fall with skill;
+- an untreated dirty wound can become infected; cleaning and dressing it lowers the rate.
+
+Medicines are items with a dose interval. Prescription medicines require a diagnosis. A person can be unfit for work and then stays home unpaid.
+
+**No death from neglect yet.** An emergency ends in a stay at an off-map hospital with a bill, paid from the person, then the household, then recorded as a debt collected monthly. Death, estates and succession belong to the lifetime phase and will replace this once they exist.
+
+## D021 — clothing as outfits (2026-12-16)
+
+A person owns named outfits (light, everyday, sweater, raincoat, jacket, coat) with a warmth and rain value, and wears one. This gives weather a real consequence without a per-garment layering screen. Individual garments as items with wear can replace it later without changing the thermal model, which only reads warmth and rain protection.
+
+## D022 — weather (2026-12-16)
+
+Weather is a pure function of world seed and tick: monthly normals for a Great Lakes climate, multi-day fronts, a daily cycle and wet spells. Nothing is stored, so a time skip, a reload and a replay all see the same weather.
+
+## D023 — organisations off the map and debts (2026-12-16)
+
+A bill from an organisation that is not on the map (the hospital) is paid into a named ledger account (`cp.<key>`), not into the anonymous external account. What cannot be paid becomes a recorded debt with instalments. This is the pattern for replacing the external account step by step.
+
+## D024 — size budgets (correction, 2026-12-16)
+
+The earlier claim that Yumina's studio limits a file to 512 KiB was wrong: it was our own build check, not a platform limit. Reading the pinned source (research/notes/yumina-packaging.md) shows:
+
+- a world save is refused above 10 MiB;
+- `patchVariables` requests are limited to 5 MB;
+- above about 4.5 MiB of source, the editor saves the world without its precompiled code;
+- over 512 KiB in one file, some editor conveniences (live co-editing, the assistant's syntax scan) stop working for that file, and nothing is rejected.
+
+`tools/build.mjs` now fails above 9.5 MiB of world JSON, warns above 4.5 MiB of bundle, writes `dist/size-report.json`, and warns when the bundle or world grows more than 15% over `tools/size-baseline.json`. These limits come from the self-hosted source; yumina.io may differ and has not been measured.
+
+## D025 — save schema 2 (2026-12-16)
+
+Schema 2 adds the body, outfit, wardrobe, prescriptions and debts. Loading a schema 1 save fills these in deterministically (the body from the same seeded generator a new world uses) and rescales the energy pool. A test loads a schema 1 save and continues it.

@@ -472,7 +472,7 @@ function Play({ g, api, store, onQuit }: { g: Game; api: YuminaApi | null; store
   const s = g.state;
   const p = g.player;
   const dt = dateTimeOf(s.tick);
-  const m = meters(p.needs);
+  const m = meters(p);
   const md = mood(p, s.tick);
   const decision = g.pendingDecision();
   const near = s.skip ? [] : g.nearby(1.6).slice(0, 3);

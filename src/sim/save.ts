@@ -5,7 +5,9 @@
 // A write interrupted half-way leaves the previous manifest, and so the
 // previous complete save, in place.
 
-import { hashString } from "../core/rng";
+import { hashString, subRng } from "../core/rng";
+import { ageOn, dateTimeOf } from "../core/time";
+import { newBody, OUTFITS } from "./body";
 import { Game } from "./game";
 import { SAVE_SCHEMA, type GameState } from "./types";
 
@@ -106,7 +108,20 @@ export function migrate(raw: unknown): GameState {
   const s = raw as GameState;
   if (!s || typeof s !== "object" || typeof s.tick !== "number" || !s.people || !s.ledger) throw new Error("not a Living Continuum state");
   if (s.schema > SAVE_SCHEMA) throw new Error(`save schema ${s.schema} is newer than this build (${SAVE_SCHEMA})`);
-  // Schema 1 is the first release; future migrations go here in order.
+  if (s.schema < 2) {
+    // 2: the body (weight, digestion, sleep debt, conditions), outfits, prescriptions and debts.
+    const day = dateTimeOf(s.tick).day;
+    for (const p of Object.values(s.people)) {
+      p.body ??= newBody(subRng(s.seed, "body", p.id), ageOn(p.birth, day), p.pronoun);
+      p.outfit ??= { ...OUTFITS.everyday! };
+      p.wardrobe ??= p.isPlayer ? ["light", "everyday", "sweater", "jacket"] : ["light", "everyday", "sweater", "raincoat", "jacket", "coat"];
+      p.prescriptions ??= {};
+      // The short-term energy pool used to run to 2400 and below zero.
+      p.needs.kcal = Math.max(0, Math.min(2000, p.needs.kcal));
+    }
+    s.debts ??= [];
+    s.schema = 2;
+  }
   return s;
 }
 

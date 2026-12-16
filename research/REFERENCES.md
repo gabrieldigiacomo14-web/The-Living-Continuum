@@ -32,3 +32,9 @@ Search public sources for continuous movement, navigation meshes, path smoothing
 
 ## Entry template
 Source URL; exact revision; license and individual asset terms; relevant files/algorithms; tests; strengths and gaps; Yumina fit; reuse category; obligations; decision and implementation link.
+
+## Research log
+
+- 2026-12-16 — `notes/cdda-mechanics-2.md`: CDDA item damage and repair, disassembly, illness timings, wound care, clothing warmth, carry capacity and fitness, read from source, data and tests at `3defba1`.
+- 2026-12-16 — `notes/yumina-packaging.md`: real size limits, multi-file card code and asset options in Yumina OSS `a302f56`; a Playwright WebKit run of the card (Linux WebKit, not iOS).
+- Physiology constants used in `src/sim/body.ts` are public-domain facts: the Mifflin–St Jeor equation (Mifflin et al., 1990), MET values in the range of the Compendium of Physical Activities, and about 7700 kcal per kg of body fat.

@@ -5,10 +5,12 @@
 import { TICKS_PER_HOUR, TICKS_PER_MINUTE, dateTimeOf, tickAt } from "../core/time";
 import { formatMoney } from "../economy/money";
 import { ITEMS, RECIPES, SKUS, itemName } from "../items/defs";
-import { addItems, countItem, isSpoiled, moveItems, roomFor, takeItems, type Container } from "../items/inventory";
+import { addItems, countItem, isSpoiled, moveItems, roomFor, staleness, takeItems, type Container } from "../items/inventory";
 import { buildingAt, type Furniture } from "../world/map";
 import type { Game } from "./game";
-import { addMoodlet, clamp, fullName, practice, skillLevel, KCAL_FULL, WATER_FULL } from "./people";
+import { addMoodlet, clamp, fullName, practice, skillLevel, WATER_FULL } from "./people";
+import { ingest, tooFull, OUTFITS } from "./body";
+import { applyCare, bodyMods, riskCooking, riskFromFood, riskLifting, takeMedicine, touch } from "./health";
 import type { Activity, Intent, Person, Receipt, UseVerb } from "./types";
 import { closeShift, shiftWindow, cashierOnDuty, shopIsOpen } from "./economy";
 import { resolveTalk } from "./dialogue";
@@ -51,7 +53,9 @@ function handle(g: Game, p: Person, it: Intent): Result {
     case "store": return store(g, p, it.container, it.item, it.qty);
     case "putaway": return putaway(g, p);
     case "discard": return discard(g, p, it.container, it.item);
-    case "eat": return eat(g, p, it.container, it.item);
+    case "eat": return eat(g, p, it.container, it.item, !!it.force);
+    case "use_item": return useItem(g, p, it.container, it.item);
+    case "dress": return dress(g, p, it.furn, it.outfit);
     case "cook": return cook(g, p, it.furn, it.recipe);
     case "buy": return buy(g, p, it.shop, it.lines);
     case "work": return work(g, p, it.position);
@@ -228,19 +232,57 @@ function discard(g: Game, p: Person, cid: string, item: string): Result {
   return { ok: true, text: `Threw away ${n} spoiled ${itemName(item, n)}.` };
 }
 
-function eat(g: Game, p: Person, cid: string, item: string): Result {
+/** Exertion of a job by the station it is worked at. */
+export const STATION_MET: Record<string, number> = { bench_work: 2.6, register: 2, desk: 1.4, crates: 3 };
+
+function dress(g: Game, p: Person, furnId: string, outfit: string): Result {
+  const f = g.map.furnitureById[furnId];
+  const o = OUTFITS[outfit];
+  if (!f || f.kind !== "wardrobe") return { ok: false, text: "You need a wardrobe to change." };
+  if (!mayUseIn(g, p, f.buildingId)) return { ok: false, text: "That isn't your wardrobe." };
+  if (distToFurn(p, f) > REACH) return { ok: false, text: "Walk over to the wardrobe first." };
+  if (!o || !p.wardrobe.includes(outfit)) return { ok: false, text: "You don't own that." };
+  p.outfit = { ...o };
+  touch(p);
+  return { ok: true, text: `Changed into: ${o.name.toLowerCase()}.` };
+}
+
+/** Takes a dose of medicine or applies a first-aid supply. Consumes one unit only if it did something. */
+function useItem(g: Game, p: Person, cid: string, item: string): Result {
+  const c = containerOrFail(g, p, cid);
+  if (typeof c === "string") return { ok: false, text: c };
+  const def = ITEMS[item];
+  if (!def?.med) return { ok: false, text: "That can't be used like that." };
+  if (countItem(c, item, true) < 1) return { ok: false, text: `There is no ${itemName(item)} here.` };
+  let text: string;
+  if (def.med.care) {
+    const done = applyCare(g, p, def.med.care);
+    if (!done) return { ok: false, text: def.med.care === "braced" ? "You have nothing that needs strapping up." : "You have no wound that needs covering." };
+    text = done;
+  } else {
+    const r = takeMedicine(g, p, def.med.kind!);
+    if (!r.ok) return r;
+    text = r.text;
+  }
+  takeItems(c, item, 1, true);
+  return { ok: true, text };
+}
+
+function eat(g: Game, p: Person, cid: string, item: string, force = false): Result {
   const c = containerOrFail(g, p, cid);
   if (typeof c === "string") return { ok: false, text: c };
   const def = ITEMS[item];
   if (!def) return { ok: false, text: "Unknown item." };
   if (!def.edible) return { ok: false, text: `${cap(itemName(item))} needs to be cooked first.` };
-  if (countItem(c, item, false) < 1) {
+  const fresh = countItem(c, item, false);
+  if (fresh < 1 && !(force && countItem(c, item, true) > 0)) {
     return { ok: false, text: countItem(c, item, true) > 0 ? `The ${itemName(item)} has spoiled.` : `There is no ${itemName(item)} left.` };
   }
-  if (p.needs.kcal > KCAL_FULL + 300 && (def.kcal ?? 0) > 50) return { ok: false, text: "You're too full to eat." };
-  takeItems(c, item, 1);
+  if ((def.kcal ?? 0) > 50 && tooFull(p, def.weight * 1000)) return { ok: false, text: "You're too full to eat." };
+  if ((def.kcal ?? 0) > 120 && bodyMods(p, g.state.tick).appetite < 0.4 && !force) return { ok: false, text: "Your stomach turns at the thought of food. Try water, or something small." };
+  const taken = takeItems(c, item, 1, fresh < 1);
   const minutes = def.eatMinutes ?? 5;
-  startActivity(g, p, { kind: "eat", label: `${def.category === "drink" ? "Drinking" : "Eating"} ${def.name}`, item, end: g.state.tick + minutes * TICKS_PER_MINUTE });
+  startActivity(g, p, { kind: "eat", label: `${def.category === "drink" ? "Drinking" : "Eating"} ${def.name}`, item, stale: taken[0] ? staleness(taken[0]) : 0, end: g.state.tick + minutes * TICKS_PER_MINUTE });
   return { ok: true, text: `${def.category === "drink" ? "Drinking" : "Eating"} ${withArticle(def.name)}.` };
 }
 
@@ -369,7 +411,7 @@ function work(g: Game, p: Person, posId: string): Result {
   if (station && distToFurn(p, station) > 1.8) return { ok: false, text: `Go to your station: ${station.label}.` };
   if (p.activity?.kind === "work") return { ok: false, text: "Already working." };
   const lateMin = Math.max(0, Math.round((s.tick - win.start) / TICKS_PER_MINUTE));
-  startActivity(g, p, { kind: "work", label: pos.title, furn: station?.id, position: pos.id, end: win.end, progress: 0 });
+  startActivity(g, p, { kind: "work", label: pos.title, furn: station?.id, position: pos.id, end: win.end, progress: 0, met: STATION_MET[pos.station] ?? 2 });
   const biz = s.businesses[pos.businessId]!;
   biz.openShifts[p.id] = { positionId: pos.id, personId: p.id, day: dateTimeOf(s.tick).day, startTick: s.tick, minutes: 0, output: 0, paid: 0, late: lateMin };
   if (lateMin > 10) {
@@ -404,9 +446,10 @@ export function tickActivity(g: Game, p: Person): void {
   if (a.kind === "sleep") {
     const dt = dateTimeOf(t);
     if (a.wakeAt !== undefined && t >= a.wakeAt) return finishActivity(g, p);
-    if (a.wakeAt === undefined && p.needs.energy >= 99.5 && t - a.start > 20 * TICKS_PER_MINUTE) return finishActivity(g, p);
+    // "Until rested" also pays back sleep debt, up to a ten-hour lie-in.
+    if (a.wakeAt === undefined && p.needs.energy >= 99.5 && t - a.start > 20 * TICKS_PER_MINUTE && (p.body.sleepDebt < 1 || t - a.start > 10 * TICKS_PER_HOUR)) return finishActivity(g, p);
     // Urgent needs wake a sleeper.
-    if (t % 600 === 0 && (p.needs.bladder > 94 || p.needs.kcal < -1000)) {
+    if (t % 600 === 0 && (p.needs.bladder > 94 || (p.needs.kcal < 120 && p.body.stomachKcal < 20))) {
       if (p.isPlayer) g.emit({ kind: "toast", text: p.needs.bladder > 94 ? "You woke up needing the toilet." : "You woke up starving.", tone: "info" });
       return finishActivity(g, p);
     }
@@ -417,14 +460,27 @@ export function tickActivity(g: Game, p: Person): void {
     const pos = g.state.positions[a.position!]!;
     const lvl = skillLevel(p.skills[pos.skill]);
     if (pos.station === "bench_work") {
-      const perHour = (38 + 11 * lvl) * clamp(0.55 + p.needs.energy / 200 + (p.traits.diligence * 0.1), 0.45, 1.25);
+      const perHour = (38 + 11 * lvl) * clamp(0.55 + p.needs.energy / 200 + (p.traits.diligence * 0.1), 0.45, 1.25) * bodyMods(p, t).work;
       a.progress = (a.progress ?? 0) + perHour / 60;
+      if (t % TICKS_PER_HOUR === 0) riskLifting(g, p, lvl);
     }
     const biz = g.state.businesses[pos.businessId]!;
     const rec = biz.openShifts[p.id];
     if (rec) {
       rec.minutes++;
       rec.output = Math.floor(a.progress ?? 0);
+    }
+    // Short breaks for water and the toilet happen without being asked (CDDA's auto_needs).
+    if (t % (10 * TICKS_PER_MINUTE) === 0) {
+      if (p.needs.water < 800) {
+        p.needs.water += 350;
+        p.needs.bladder = clamp(p.needs.bladder + 8, 0, 100);
+        a.progress = Math.max(0, (a.progress ?? 0) - 0.6);
+      }
+      if (p.needs.bladder > 72) {
+        p.needs.bladder = 4;
+        a.progress = Math.max(0, (a.progress ?? 0) - 1.5);
+      }
     }
     if (practice(p, pos.skill, 1, t) && p.isPlayer) g.emit({ kind: "levelup", text: `Your ${pos.skill} skill improved to level ${skillLevel(p.skills[pos.skill])}.`, tone: "good" });
     // The overtime window may have been extended after the shift started.
@@ -457,6 +513,7 @@ export function finishActivity(g: Game, p: Person): void {
       break;
     }
     case "shower":
+      if (frac > 0.5) applyCare(g, p, "cleaned");
       n.hygiene = clamp(n.hygiene + 100 * frac, 0, 100);
       if (frac > 0.8) addMoodlet(p, "fresh", "Fresh from the shower", 5, 4, t);
       n.water = clamp(n.water + 0, -1200, WATER_FULL + 400);
@@ -464,16 +521,21 @@ export function finishActivity(g: Game, p: Person): void {
     case "toilet":
       n.bladder = clamp(n.bladder - 100 * frac, 0, 100);
       break;
-    case "wash":
+    case "wash": {
       n.hygiene = clamp(n.hygiene + 10 * frac, 0, 100);
+      // Running water is first aid for a fresh cut or burn.
+      const aid = [applyCare(g, p, "cooled"), applyCare(g, p, "cleaned")].filter(Boolean);
+      if (aid.length && p.isPlayer) g.emit({ kind: "toast", text: aid.join(" "), tone: "good" });
       break;
+    }
     case "drink_tap":
       n.water = clamp(n.water + 320 * frac, -1200, WATER_FULL + 400);
       n.bladder = clamp(n.bladder + 8 * frac, 0, 100);
       break;
     case "eat": {
       const def = ITEMS[a.item!]!;
-      n.kcal += (def.kcal ?? 0) * frac;
+      ingest(p, (def.kcal ?? 0) * frac, def.weight * 1000 * frac, (def.healthy ?? 0) * frac, t);
+      if (frac > 0.3) riskFromFood(g, p, def.id, a.stale ?? 0, !!def.risky);
       n.water = clamp(n.water + (def.waterMl ?? 0) * frac, -1200, WATER_FULL + 400);
       n.bladder = clamp(n.bladder + ((def.waterMl ?? 0) / 40) * frac, 0, 100);
       if (def.energy) n.energy = clamp(n.energy + def.energy * frac, 0, 100);
@@ -488,6 +550,7 @@ export function finishActivity(g: Game, p: Person): void {
         addItems(bag, r.output.item, r.output.qty, `recipe:${r.id}`);
         if (practice(p, "cooking", r.minutes * 1.5, t) && p.isPlayer) g.emit({ kind: "levelup", text: `Your cooking improved to level ${skillLevel(p.skills.cooking)}.`, tone: "good" });
         p.counters.cooked = (p.counters.cooked ?? 0) + 1;
+        riskCooking(g, p, skillLevel(p.skills.cooking), r.inputs.some((i) => ["bread_slice", "ham_slice", "cheese_slice"].includes(i.item)), r.station === "stove");
         if (p.isPlayer) g.emit({ kind: "toast", text: `${cap(itemName(r.output.item))} is ready.`, tone: "good", data: { ready: r.output.item } });
       } else {
         // Interrupted: the ingredients go back, unused.
