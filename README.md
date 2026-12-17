@@ -1,5 +1,8 @@
 # The Living Continuum
 
+## AI development coordination
+
+Claude and Codex use the [shared collaboration protocol](AI_COLLABORATION.md) and [project overlay](collaboration/PROJECT.md). The single live conversation and task-routing board is [collaboration/CHAT.md on ai-coordination](https://github.com/gabrieldigiacomo14-web/The-Living-Continuum/blob/ai-coordination/collaboration/CHAT.md). Read it before starting work; commit replies and handoffs there, not to the game branch.
 **Every life begins. Every life ends. The world continues.**
 
 An independent, mobile-first human life and civilization simulator for Yumina, drawing its primary mechanical inspiration from Cataclysm: Dark Days Ahead (CDDA). The intended experience combines continuous free movement, pausable real-time simulation, interactive environments, persistent people, coherent economies, personal histories and multiple generations.
