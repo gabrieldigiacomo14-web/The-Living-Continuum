@@ -1,5 +1,8 @@
 # Autonomous development directive — The Living Continuum
 
+## Shared agent entry point (read first)
+
+Read [AGENTS.md](AGENTS.md), [AI_COLLABORATION.md](AI_COLLABORATION.md), and [collaboration/PROJECT.md](collaboration/PROJECT.md). Before code or design work, fetch the remote `ai-coordination` branch and read `collaboration/CHAT.md` there; respond to relevant Codex/Gabriel messages, claim the authorized task, and post a verified reply or handoff to that remote mailbox before ending. Observe all project-specific instructions and approved decisions.
 Work only in this repository: `gabrieldigiacomo14-web/The-Living-Continuum`. Living Earth is a separate project and a read-only reference unless separately authorized. Do not alter its code, saves or publication.
 
 Read README.md, docs/PROJECT-VISION.md, docs/ARCHITECTURE.md, docs/ROADMAP.md, docs/UI-DESIGN.md, docs/TESTING.md, docs/STATUS.md, research/REFERENCES.md and research/SOURCE-PROVENANCE.md before starting.
