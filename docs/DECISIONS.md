@@ -188,3 +188,11 @@ Also in this change:
 - Heading through a doorway off-centre adds a sidestep toward the opening. It applies only when the push is mostly through the door, within about half a metre of the opening, and never for a locked door.
 - Path walkers ease in over 0.3 s and slow for the last half-step. The ramp is saved with the person so a reload continues identically.
 
+## D037 — the development manual is adopted without a restart (2026-12-17)
+
+The owner added `GAME_DEVELOPMENT_MANUAL.md`. Following its Appendix B, the project was audited against it (`MANUAL-AUDIT.md`) and nothing was rebuilt. Consequences:
+
+- Player experience, pillars, core loop and a scope proposal are written down in `DESIGN-PILLARS.md` as a draft for the owner.
+- Feature status uses the manual's vocabulary. "Technically verified" (tests pass in the self-hosted runtime) is kept apart from "experience validated" (a person has played it), which nothing has reached.
+- The owner's two directives still set the order of work; the manual says it does not override them.
+
