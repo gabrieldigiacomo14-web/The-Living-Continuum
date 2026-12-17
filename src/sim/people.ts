@@ -32,7 +32,7 @@ export function needRates(p: Person, mods?: BodyMods): NeedRates {
     energy: asleep ? 12.5 * (mods?.sleep ?? 1) * (a?.furn ? 1 : 0.6) : -(5.2 + 1.1 * Math.max(0, ex - 1) + (mods?.energyDrain ?? 0)),
     hygiene: asleep ? -1.2 : -3.2 * Math.max(1, ex * 0.8),
     bladder: asleep ? 3 : 6,
-    fun: asleep ? 0 : -4,
+    fun: asleep ? 0 : -2.4,
     social: asleep ? 0 : -2.2 * (1 + p.traits.outgoing * 0.5),
   };
   if (!a) return r;
@@ -42,7 +42,7 @@ export function needRates(p: Person, mods?: BodyMods): NeedRates {
     case "computer": r.fun = 16; break;
     case "sit": r.fun = a.furn?.startsWith("park") ? 18 : 3; r.energy = -2 - (mods?.energyDrain ?? 0); break;
     case "talk": r.social = 30; r.fun = 6; break;
-    case "work": r.fun = -6 + 4 * p.traits.diligence; break;
+    case "work": r.fun = -3.6 + 2.4 * p.traits.diligence; break;
     case "away": r.fun = 2; r.social = 6; break;
     default: break;
   }
@@ -85,9 +85,14 @@ export const NEED_LABELS: Record<NeedKey, string> = {
 /** Mood −100…100: need pressure plus moodlets (morale-like). */
 export function mood(p: Person, tick: number): number {
   const m = meters(p);
-  let v = 10;
-  const pen = (x: number, w: number) => (x < 50 ? ((50 - x) / 50) ** 1.5 * w : 0);
-  v -= pen(m.hunger, 45) + pen(m.thirst, 35) + pen(m.energy, 40) + pen(m.hygiene, 20) + pen(m.bladder, 30) + pen(m.fun, 22) + pen(m.social, 18);
+  // An ordinary person on an ordinary day is fine.
+  let v = 15;
+  // Unmet needs weigh on mood with diminishing returns, like every other
+  // feeling: one thing badly wrong dominates, and an ordinary evening of
+  // being a bit grubby, a bit bored and ready for dinner is not misery.
+  const pen = (x: number, w: number, at = 50) => (x < at ? ((at - x) / at) ** 1.5 * w : 0);
+  const pens = [pen(m.hunger, 45), pen(m.thirst, 35), pen(m.energy, 40), pen(m.bladder, 30), pen(m.hygiene, 20, 40), pen(m.fun, 22, 40), pen(m.social, 18, 40)];
+  v -= Math.sqrt(pens.reduce((a, x) => a + x * x, 0));
   // CDDA-style morale: positives and negatives each combine with diminishing returns.
   let pos = 0;
   let neg = 0;
@@ -141,14 +146,79 @@ export function focus(p: Person, tick: number): number {
 }
 
 export function practice(p: Person, skill: SkillKey, minutes: number, tick: number): boolean {
-  const before = skillLevel(p.skills[skill]);
-  p.skills[skill] += minutes * focus(p, tick);
+  const before = skillLevel(p.skills[skill] ?? 0);
+  // Knowing the theory makes practice count for more until the hands catch up.
+  const ahead = theoryLevel(p, skill) > before ? 1.5 : 1;
+  p.skills[skill] = (p.skills[skill] ?? 0) + minutes * focus(p, tick) * ahead;
+  p.skillUsed[skill] = tick;
   return skillLevel(p.skills[skill]) > before;
+}
+
+/** Unused practical skills fade slowly after a couple of months, never below what theory supports or half a level's worth. */
+export function fadeSkills(p: Person, tick: number, days = 1): void {
+  for (const k of Object.keys(p.skills) as SkillKey[]) {
+    const idle = tick - (p.skillUsed[k] ?? 0);
+    const xp = p.skills[k] ?? 0;
+    if (idle < 60 * 24 * 3600 || xp < 500) continue;
+    const floor = Math.max(xp * 0.5, Math.min(xp, p.theory[k] ?? 0));
+    p.skills[k] = Math.max(floor, xp * (1 - 0.0012) ** days);
+  }
 }
 
 export const SKILL_LABELS: Record<SkillKey, string> = {
   cooking: "Cooking", logistics: "Logistics", retail: "Retail", social: "Charisma", fitness: "Fitness",
+  repair: "Repair", woodwork: "Woodwork", sewing: "Sewing", electronics: "Electronics", firstaid: "First aid",
 };
+
+/** Level from reading and teaching alone. */
+export function theoryLevel(p: Person, skill: SkillKey): number {
+  return skillLevel(p.theory[skill] ?? 0);
+}
+
+/**
+ * The level that counts when doing something: practice, plus a little for
+ * knowing more in theory than the hands have yet learned (CDDA's knowledge
+ * versus practical skill).
+ */
+export function effectiveLevel(p: Person, skill: SkillKey): number {
+  const pr = skillLevel(p.skills[skill] ?? 0);
+  const th = theoryLevel(p, skill);
+  return pr + (th > pr ? Math.min(1, (th - pr) * 0.5) : 0);
+}
+
+/** Reading or being taught: theory rises, faster when curious, and never past two levels above practice. */
+export function learnTheory(p: Person, skill: SkillKey, minutes: number, tick: number, cap = 99): boolean {
+  const before = theoryLevel(p, skill);
+  const ceiling = Math.min(cap, skillLevel(p.skills[skill] ?? 0) + 2);
+  if (before >= ceiling) return false;
+  p.theory[skill] = Math.min(xpForLevel(ceiling), (p.theory[skill] ?? 0) + minutes * focus(p, tick) * (1 + 0.25 * p.traits.curiosity));
+  return theoryLevel(p, skill) > before;
+}
+
+/** Techniques that are learned by doing them (CDDA proficiencies): minutes of practice to learn each. */
+export const PROFS: Record<string, { name: string; minutes: number }> = {
+  pan_frying: { name: "Pan frying", minutes: 120 },
+  boiling: { name: "Boiling and simmering", minutes: 150 },
+  knife_work: { name: "Knife work", minutes: 90 },
+  sharpening: { name: "Sharpening", minutes: 60 },
+  measuring_cutting: { name: "Measuring and cutting", minutes: 180 },
+  joinery: { name: "Basic joinery", minutes: 360 },
+  hand_sewing: { name: "Hand sewing", minutes: 180 },
+  soldering: { name: "Soldering", minutes: 150 },
+  appliance_repair: { name: "Appliance repair", minutes: 240 },
+  plumbing: { name: "Basic plumbing", minutes: 180 },
+};
+
+export function hasProf(p: Person, id: string): boolean {
+  return (p.profs[id] ?? 0) >= (PROFS[id]?.minutes ?? Infinity);
+}
+
+/** Records practice of a technique; returns true when it has just been learned. */
+export function practiseProf(p: Person, id: string, minutes: number): boolean {
+  const had = hasProf(p, id);
+  p.profs[id] = Math.min((PROFS[id]?.minutes ?? 0) * 1.0, (p.profs[id] ?? 0) + minutes);
+  return !had && hasProf(p, id);
+}
 
 export function fullName(p: Person): string {
   return `${p.first} ${p.last}`;

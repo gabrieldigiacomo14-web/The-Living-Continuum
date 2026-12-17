@@ -2,22 +2,25 @@
 // a bed, a shop shelf, the checkout, a work station.
 
 import { TICKS_PER_HOUR, TICKS_PER_MINUTE, dateTimeOf, tickAt } from "../core/time";
-import { formatMoney } from "../economy/money";
-import { ITEMS, RECIPES, SKUS, itemName } from "../items/defs";
-import { countItem, isSpoiled, staleness, type Container } from "../items/inventory";
+import { COUNTRIES, formatMoney, localPrice } from "../economy/money";
+import { ITEMS, QUALITIES, RECIPES, SKUS, itemName } from "../items/defs";
+import { instanceValueUs, conditionWord, containerWeight, countItem, damageLevel, insideId, instanceWeight, isSpoiled, locate, staleness, usedVolume, type Container, type ItemInstance } from "../items/inventory";
+import { handsId, rootOf, wornId } from "../sim/possessions";
 import type { Furniture } from "../world/map";
 import type { Game } from "../sim/game";
 import type { Intent, Receipt } from "../sim/types";
-import { basketTotal, distToFurn, fmtTime, kitchenSources, missingFor, shelfStock, shiftText, daysText, verbsFor, cap } from "../sim/actions";
+import { basketTotal, distToFurn, fmtTime, kitchenSources, mayUseIn, missingFor, shelfStock, shiftText, daysText, verbsFor, cap } from "../sim/actions";
+import { FIXTURES, HOME_BOOKS, craftFailChance, craftMinutes, craftMissing, fixtureMissing, repairChance, repairSpec } from "../sim/craft";
+import { buildingAt } from "../world/map";
 import { cashierOnDuty, shiftWindow, shopIsOpen } from "../sim/economy";
-import { meters } from "../sim/people";
+import { PROFS, SKILL_LABELS, effectiveLevel, hasProf, meters, skillLevel, theoryLevel } from "../sim/people";
 import { OUTFITS, comfortLow } from "../sim/body";
 import { formatTemp } from "../world/weather";
 import { Sheet, Stepper } from "./parts";
 import { C } from "./theme";
 
 export type SheetState =
-  | { kind: "container"; furn: string }
+  | { kind: "container"; furn?: string; cid?: string }
   | { kind: "cook"; furn: string }
   | { kind: "sleep"; furn: string }
   | { kind: "shelf"; furn: string }
@@ -27,7 +30,10 @@ export type SheetState =
   | { kind: "info"; title: string; body: string }
   | { kind: "skip" }
   | { kind: "domain"; tab: Domain }
-  | { kind: "bag" };
+  | { kind: "bag" }
+  | { kind: "make"; furn: string }
+  | { kind: "fixture"; furn: string }
+  | { kind: "item"; item: string };
 
 export type Domain = "life" | "people" | "occupation" | "assets" | "world";
 
@@ -58,6 +64,9 @@ export function furnitureIcon(f: Furniture): string {
 export function primaryAction(g: Game, f: Furniture): { label: string; icon: string; sheet?: SheetState; intent?: Intent } | null {
   const p = g.player;
   const own = (k: Furniture["kind"]) => f.kind === k;
+  if (g.state.fixtures[f.id]?.broken && mayUseIn(g, p, f.buildingId)) return { label: `${cap(FIXTURES[f.kind]!.name)} (not working)`, icon: "🔧", sheet: { kind: "fixture", furn: f.id } };
+  if ((own("table") || own("workbench")) && mayUseIn(g, p, f.buildingId)) return { label: g.state.jobs[f.id] ? "Carry on with your work" : f.label, icon: own("workbench") ? "🛠️" : furnitureIcon(f), sheet: { kind: "make", furn: f.id } };
+  if (own("bookshelf") && f.buildingId === p.homeId) return { label: "Bookshelf", icon: "📚", sheet: { kind: "menu", furn: f.id } };
   if (own("fridge") || own("cupboard")) return { label: `Open ${f.label.toLowerCase()}`, icon: furnitureIcon(f), sheet: { kind: "container", furn: f.id } };
   if (own("stove") || own("counter") || own("coffee_maker")) return { label: own("coffee_maker") ? "Make coffee" : "Cook something", icon: furnitureIcon(f), sheet: { kind: "cook", furn: f.id } };
   if (own("bed")) return { label: "Sleep…", icon: "🛏️", sheet: { kind: "sleep", furn: f.id } };
@@ -100,51 +109,109 @@ function Fresh({ s }: { s: { item: string; rot: number } }) {
   return <span className="tag good">fresh</span>;
 }
 
-export function ContainerSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
+/** One individual possession: what it is, its state, and what can be done with it from here. */
+export function PossessionRow({ ui, it, here, target }: { ui: Ui; it: ItemInstance; here: Container; /** Where "Put in" would send it, if anywhere. */ target?: Container }) {
   const g = ui.g;
-  const c = g.state.containers[furnId];
-  const f = g.map.furnitureById[furnId]!;
   const p = g.player;
-  const bag = g.state.containers[p.bagId]!;
-  if (!c) return <Sheet title={f.label} onClose={() => ui.open(null)}><div className="card">It's empty and unused.</div></Sheet>;
-  const used = c.stacks.reduce((a, s) => a + (ITEMS[s.item]?.volume ?? 0) * s.qty, 0);
-  const items = groupStacks(c);
-  const bagFood = groupStacks(bag).filter((s) => ITEMS[s.item]?.category !== "misc" && ITEMS[s.item]?.category !== "household");
+  const s = g.state;
+  const d = ITEMS[it.def]!;
+  const lvl = damageLevel(it);
+  const carried = rootOf(s, here.id)?.person === p.id;
+  const worn = here.id === wornId(p.id);
+  const inside = s.containers[insideId(it.id)];
+  const kg = instanceWeight(it, s.containers);
+  const qual = Object.entries(d.qualities ?? {}).map(([q]) => (QUALITIES[q] ?? q).replace(/^an? /, "")).filter((w) => !d.name.includes(w)).join(", ");
   return (
-    <Sheet title={f.label} sub={`${used.toFixed(1)} of ${c.capacity} L used${c.rotRate < 1 ? " · keeps food fresh longer" : ""}`} onClose={() => ui.open(null)} accent={C.assets}>
+    <div className="row">
+      <div className="emoji">{d.icon}</div>
+      <div className="grow" role="button" tabIndex={0} aria-label={`${cap(d.name)}: details`} style={{ cursor: "pointer" }} onClick={() => ui.open({ kind: "item", item: it.id })} onKeyDown={(e) => { if (e.key === "Enter") ui.open({ kind: "item", item: it.id }); }}>
+        <div className="t1">{cap(d.name)} <span className="muted" style={{ fontWeight: 400 }}>›</span>{worn ? <span className="tag good" style={{ marginLeft: 6 }}>wearing</span> : null}</div>
+        <div className="t2">
+          <span className={lvl >= 4 ? "tag bad" : "tag"} style={lvl === 3 ? { color: C.occupationInk } : undefined}>{conditionWord(it)}</span> · {kg.toFixed(kg < 1 ? 2 : 1)} kg
+          {d.storage ? ` · holds ${d.storage.litres} L` : ""}{qual && !d.storage ? ` · ${qual}` : ""}
+          {inside && (inside.stacks.length || inside.items.length) ? ` · ${inside.stacks.reduce((a, x) => a + x.qty, 0) + inside.items.length} inside` : ""}
+        </div>
+      </div>
+      {inside && !worn ? <button className="btn small" onClick={() => ui.open({ kind: "container", cid: inside.id, furn: rootOf(s, here.id)?.furn })}>Open</button> : null}
+      {d.storage?.wearable && !worn ? <button className="btn small" onClick={() => ui.act({ type: "wear_bag", actor: p.id, item: it.id })}>Wear</button> : null}
+      {target && target !== here && !worn ? <button className="btn small" onClick={() => ui.act({ type: "move_item", actor: p.id, item: it.id, to: target.id })}>Put in</button> : null}
+      {!carried ? <button className="btn small primary" onClick={() => ui.act({ type: "move_item", actor: p.id, item: it.id, to: d.bulky ? "hands" : "bag" })}>{d.bulky ? "Pick up" : "Take"}</button> : null}
+      {lvl >= 5 && !worn ? <button className="btn small" onClick={() => ui.act({ type: "discard_item", actor: p.id, item: it.id })}>Throw out</button> : null}
+    </div>
+  );
+}
+
+/** A line under a container's title: how full it is and what it does to food. */
+function containerSub(g: Game, c: Container): string {
+  const kg = containerWeight(c, g.state.containers);
+  const parts = [`${usedVolume(c).toFixed(1)} of ${c.capacity} L`];
+  if (c.maxWeight !== undefined) parts.push(`${kg.toFixed(1)} of ${c.maxWeight.toFixed(0)} kg`);
+  if (c.kind === "freezer") parts.push("frozen: keeps for weeks");
+  else if (c.rotRate < 1) parts.push("keeps food fresh longer");
+  return parts.join(" · ");
+}
+
+export function ContainerSheet({ ui, furnId, cid }: { ui: Ui; furnId?: string; cid?: string }) {
+  const g = ui.g;
+  const s = g.state;
+  const f = furnId ? g.map.furnitureById[furnId] : undefined;
+  const c = s.containers[cid ?? furnId ?? ""];
+  const p = g.player;
+  const bag = s.containers[p.bagId]!;
+  const hands = s.containers[handsId(p.id)]!;
+  if (!c) return <Sheet title={f?.label ?? "Container"} onClose={() => ui.open(null)}><div className="card">It's empty and unused.</div></Sheet>;
+  // Compartments of the same piece of furniture (a fridge and its freezer).
+  const siblings = f ? Object.values(s.containers).filter((x) => (x.at ?? x.id) === f.id && !x.inItem) : [];
+  const parent = c.inItem ? locate(s.containers, c.inItem)?.c : undefined;
+  const items = groupStacks(c);
+  const mine = rootOf(s, c.id)?.person === p.id;
+  const carriedStacks = c === bag ? [] : groupStacks(bag);
+  const carriedItems = [...bag.items.map((it) => ({ it, here: bag })), ...hands.items.map((it) => ({ it, here: hands }))].filter((x) => x.it.id !== c.inItem && x.here !== c);
+  const atHome = !!f && f.buildingId === p.homeId;
+  return (
+    <Sheet title={c.label} sub={containerSub(g, c)} onClose={() => ui.open(null)} accent={C.assets}>
+      {siblings.length > 1 ? (
+        <div className="seg" style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+          {siblings.map((x) => <button key={x.id} className={`btn small${x === c ? " primary" : ""}`} style={{ flex: 1 }} onClick={() => ui.open({ kind: "container", furn: f!.id, cid: x.id })}>{x.kind === "freezer" ? "Freezer" : x.kind === "fridge" ? "Fridge" : x.label}</button>)}
+        </div>
+      ) : null}
+      {parent ? <button className="btn small" style={{ marginBottom: 10 }} onClick={() => ui.open(parent.kind === "bag" || parent.kind === "hands" ? { kind: "bag" } : { kind: "container", furn: rootOf(s, parent.id)?.furn, cid: parent.id })}>‹ Back to {parent.kind === "bag" ? "your bag" : parent.kind === "hands" ? "what you carry" : parent.label.toLowerCase()}</button> : null}
       <div className="card">
         <h3>Inside</h3>
-        {items.length === 0 ? <div className="muted">Empty.</div> : null}
-        {items.map((s) => {
-          const d = ITEMS[s.item]!;
+        {items.length === 0 && c.items.length === 0 ? <div className="muted">Empty.</div> : null}
+        {items.map((st) => {
+          const d = ITEMS[st.item]!;
           return (
-            <div className="row" key={s.item + s.spoiled}>
+            <div className="row" key={st.item + st.spoiled}>
               <div className="emoji">{d.icon}</div>
               <div className="grow">
-                <div className="t1">{s.qty} × {cap(itemName(s.item, s.qty))}</div>
-                <div className="t2">{d.kcal ? `${d.kcal} kcal each · ` : ""}<Fresh s={s} /></div>
+                <div className="t1">{st.qty} × {cap(itemName(st.item, st.qty))}</div>
+                <div className="t2">{d.kcal ? `${d.kcal} kcal each · ` : ""}<Fresh s={st} /></div>
               </div>
-              {s.spoiled ? <button className="btn small" onClick={() => ui.act({ type: "discard", actor: p.id, container: c.id, item: s.item })}>Throw out</button> : (
+              {st.spoiled ? <button className="btn small" onClick={() => ui.act({ type: "discard", actor: p.id, container: c.id, item: st.item })}>Throw out</button> : (
                 <>
-                  {d.edible ? <button className="btn small primary" onClick={() => { const r = ui.act({ type: "eat", actor: p.id, container: c.id, item: s.item }); if (r.ok) ui.open(null); }}>{d.category === "drink" ? "Drink" : "Eat"}</button> : null}
-                  <button className="btn small" onClick={() => ui.act({ type: "take", actor: p.id, container: c.id, item: s.item, qty: 1 })}>Take</button>
+                  {d.edible ? <button className="btn small primary" onClick={() => { const r = ui.act({ type: "eat", actor: p.id, container: c.id, item: st.item }); if (r.ok) ui.open(null); }}>{d.category === "drink" ? "Drink" : "Eat"}</button> : null}
+                  {d.med ? <button className="btn small primary" onClick={() => ui.act({ type: "use_item", actor: p.id, container: c.id, item: st.item })}>{d.med.care ? "Apply" : "Take one"}</button> : null}
+                  {!mine || c !== bag ? <button className="btn small" onClick={() => ui.act({ type: "take", actor: p.id, container: c.id, item: st.item, qty: 1 })}>{mine ? "To bag" : "Take"}</button> : null}
                 </>
               )}
             </div>
           );
         })}
+        {c.items.map((it) => <PossessionRow key={it.id} ui={ui} it={it} here={c} />)}
       </div>
       <div className="card">
-        <h3>In your bag</h3>
-        {bagFood.length === 0 ? <div className="muted">Nothing to put away.</div> : null}
-        {bagFood.map((s) => (
-          <div className="row" key={s.item + s.spoiled}>
-            <div className="emoji">{ITEMS[s.item]!.icon}</div>
-            <div className="grow"><div className="t1">{s.qty} × {cap(itemName(s.item, s.qty))}</div></div>
-            <button className="btn small" onClick={() => ui.act({ type: "store", actor: p.id, container: c.id, item: s.item, qty: s.qty })}>Put in</button>
+        <h3>You're carrying</h3>
+        {carriedStacks.length === 0 && carriedItems.length === 0 ? <div className="muted">Nothing to put in.</div> : null}
+        {carriedStacks.map((st) => (
+          <div className="row" key={st.item + st.spoiled}>
+            <div className="emoji">{ITEMS[st.item]!.icon}</div>
+            <div className="grow"><div className="t1">{st.qty} × {cap(itemName(st.item, st.qty))}</div></div>
+            <button className="btn small" onClick={() => ui.act({ type: "store", actor: p.id, container: c.id, item: st.item, qty: st.qty })}>Put in</button>
           </div>
         ))}
-        {bagFood.length > 1 && f.buildingId === p.homeId ? <button className="btn" style={{ marginTop: 8, width: "100%" }} onClick={() => ui.act({ type: "putaway", actor: p.id })}>Put all groceries away</button> : null}
+        {carriedItems.map(({ it, here }) => <PossessionRow key={it.id} ui={ui} it={it} here={here} target={c} />)}
+        {carriedStacks.length + carriedItems.length > 1 && atHome ? <button className="btn" style={{ marginTop: 8, width: "100%" }} onClick={() => ui.act({ type: "putaway", actor: p.id })}>Put everything away where it belongs</button> : null}
       </div>
     </Sheet>
   );
@@ -170,9 +237,10 @@ export function CookSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
   const p = g.player;
   const recipes = Object.values(RECIPES).filter((r) => r.station === f.kind || (r.station === "counter" && f.kind === "stove"));
   const srcs = kitchenSources(g, p, f.buildingId);
-  void srcs;
+  const drawers = srcs.find((c) => c.kind === "drawer");
   return (
-    <Sheet title={f.kind === "coffee_maker" ? "Coffee maker" : f.label} sub="Ingredients come from your bag and this kitchen's fridge and cupboard" onClose={() => ui.open(null)} accent={C.occupation}>
+    <Sheet title={f.kind === "coffee_maker" ? "Coffee maker" : f.label} sub="Ingredients and tools come from what you carry and this kitchen's storage" onClose={() => ui.open(null)} accent={C.occupation}>
+      {drawers ? <button className="act" style={{ width: "100%", marginBottom: 10 }} onClick={() => ui.open({ kind: "container", furn: drawers.at ?? drawers.id, cid: drawers.id })}><span className="ic" style={{ background: C.bg }}>🗄️</span>Open the {drawers.label.toLowerCase()}</button> : null}
       {recipes.map((r) => {
         const missing = missingFor(g, p, r.id, f.buildingId);
         const out = ITEMS[r.output.item]!;
@@ -182,7 +250,7 @@ export function CookSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
               <div className="emoji">{out.icon}</div>
               <div className="grow">
                 <div className="t1">{r.name}</div>
-                <div className="t2">{r.minutes} min · {out.kcal ?? 0} kcal · {r.inputs.map((i) => `${i.qty} ${itemName(i.item, i.qty)}`).join(", ")}</div>
+                <div className="t2">{r.minutes} min · {out.kcal ?? 0} kcal · {r.inputs.map((i) => `${i.qty} ${itemName(i.item, i.qty)}`).join(", ")}{r.tools?.length ? ` · needs ${r.tools.map((t) => QUALITIES[t.quality] ?? t.quality).join(", ")}` : ""}</div>
                 {missing.length ? <div className="t2" style={{ color: C.negativeInk }}>Missing {missing.join(", ")}</div> : null}
               </div>
               <button className="btn small primary" disabled={missing.length > 0} onClick={() => { const rc = ui.act({ type: "cook", actor: p.id, furn: f.id, recipe: r.id }); if (rc.ok) ui.open(null); }}>Make</button>
@@ -374,8 +442,31 @@ export function MenuSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
       </Sheet>
     );
   }
+  const cabinet = g.state.containers[f.id];
   return (
     <Sheet title={f.label} onClose={() => ui.open(null)}>
+      {cabinet ? <button className="act" style={{ width: "100%", marginBottom: 8 }} onClick={() => ui.open({ kind: "container", furn: f.id, cid: cabinet.id })}><span className="ic" style={{ background: C.bg }}>🩹</span>Open the {cabinet.label.toLowerCase()}</button> : null}
+      {f.kind === "bookshelf" && f.buildingId === p.homeId ? (
+        <div className="card">
+          <h3>Study</h3>
+          <div className="muted" style={{ fontSize: 12.5, marginBottom: 4 }}>Books teach the theory, up to two levels beyond what your hands know. Practice then comes quicker.</div>
+          {HOME_BOOKS.map((b) => {
+            const th = theoryLevel(p, b.skill);
+            const lim = Math.min(b.cap, skillLevel(p.skills[b.skill] ?? 0) + 2);
+            const done = th >= lim;
+            return (
+              <div className="row" key={b.skill}>
+                <div className="emoji">📖</div>
+                <div className="grow">
+                  <div className="t1">{cap(b.title.replace(/^an? /, ""))}</div>
+                  <div className="t2">{SKILL_LABELS[b.skill]} · theory Lv {th} of {b.cap}{done ? (th >= b.cap ? " · nothing more to learn here" : " · practise before reading further") : ""}</div>
+                </div>
+                <button className="btn small primary" disabled={done} onClick={() => { const r = ui.act({ type: "study", actor: p.id, furn: f.id, skill: b.skill, until: g.state.tick + TICKS_PER_HOUR }); if (r.ok) ui.open(null); }}>Study 1 h</button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       {verbsFor(f).map((v) => {
         const [label, icon] = VERB_LABEL[v]!;
         return (
@@ -429,3 +520,159 @@ export function SkipSheet({ ui }: { ui: Ui }) {
 }
 
 export { countItem };
+
+/** How sure an outcome is, in words a person would use, with the number for those who want it. */
+function odds(chance: number): string {
+  const pct = Math.round(chance * 20) * 5;
+  const w = chance >= 0.9 ? "You know how to do this" : chance >= 0.7 ? "Should go fine" : chance >= 0.45 ? "Could go either way" : "Probably beyond you for now";
+  return `${w} (${pct}%)`;
+}
+
+const needText = (tools: Array<{ quality: string }>, mats: Array<{ item: string; qty: number }>): string =>
+  [...tools.map((t) => QUALITIES[t.quality] ?? t.quality), ...mats.map((m) => `${m.qty} ${itemName(m.item, m.qty)}`)].join(", ");
+
+/** A table or workbench: carry on with unfinished work, or start making something. */
+export function MakeSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
+  const g = ui.g;
+  const p = g.player;
+  const f = g.map.furnitureById[furnId]!;
+  const job = g.state.jobs[f.id];
+  const srcs = kitchenSources(g, p, f.buildingId);
+  const recipes = Object.values(RECIPES).filter((r) => r.station === "workbench");
+  const top = g.state.containers[f.id];
+  return (
+    <Sheet title={f.label} sub={f.kind === "workbench" ? "A proper bench: work goes at full speed" : "Good enough to work at, though slower than a real workbench"} onClose={() => ui.open(null)} accent={C.occupation}>
+      {job ? (
+        <div className="card">
+          <h3>Unfinished: {RECIPES[job.recipe]!.name}</h3>
+          <div className="t2">{Math.round((100 * job.done) / job.work)}% done · about {Math.ceil((job.work - job.done) / TICKS_PER_MINUTE)} min of work left</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <button className="btn primary" style={{ flex: 1 }} disabled={job.by !== p.id} onClick={() => { const r = ui.act({ type: "craft", actor: p.id, furn: f.id, recipe: job.recipe }); if (r.ok) ui.open(null); }}>Carry on</button>
+            <button className="btn" onClick={() => ui.act({ type: "abandon_job", actor: p.id, furn: f.id })}>Clear it away</button>
+          </div>
+        </div>
+      ) : null}
+      {top && (top.items.length || top.stacks.length) ? <button className="act" style={{ width: "100%", marginBottom: 10 }} onClick={() => ui.open({ kind: "container", furn: f.id, cid: top.id })}><span className="ic" style={{ background: C.bg }}>📦</span>What's on the table</button> : null}
+      {!job ? recipes.map((r) => {
+        const missing = craftMissing(g, p, r, srcs);
+        const out = ITEMS[r.output.item]!;
+        const skill = (r.skill ?? "cooking") as keyof typeof SKILL_LABELS;
+        const unlearned = (r.profs ?? []).filter((id) => !hasProf(p, id)).map((id) => PROFS[id]!.name.toLowerCase());
+        return (
+          <div className="card" key={r.id}>
+            <div className="row" style={{ borderTop: "none", paddingTop: 0 }}>
+              <div className="emoji">{out.icon}</div>
+              <div className="grow">
+                <div className="t1">{r.name}</div>
+                <div className="t2">{craftMinutes(p, r, f)} min · {SKILL_LABELS[skill]} Lv {effectiveLevel(p, skill)} (wants {r.difficulty}) · {odds(1 - craftFailChance(p, r))}</div>
+                <div className="t2">{r.inputs.map((i) => `${i.qty} ${itemName(i.item, i.qty)}${i.alts?.length ? ` or ${i.alts.map((a) => `${a.qty} ${itemName(a.item, a.qty)}`).join(" or ")}` : ""}`).join(", ")}{r.tools?.length ? ` · needs ${r.tools.map((t) => QUALITIES[t.quality] ?? t.quality).join(", ")}` : ""}</div>
+                {unlearned.length ? <div className="t2">Slower until you've learned {unlearned.join(" and ")}</div> : null}
+                {missing.length ? <div className="t2" style={{ color: C.negativeInk }}>Missing {missing.join(", ")}</div> : null}
+              </div>
+              <button className="btn small primary" disabled={missing.length > 0} onClick={() => { const rc = ui.act({ type: "craft", actor: p.id, furn: f.id, recipe: r.id }); if (rc.ok) ui.open(null); }}>Make</button>
+            </div>
+          </div>
+        );
+      }) : null}
+      {verbsFor(f).includes("sit") ? <button className="act" style={{ width: "100%", marginTop: 4 }} onClick={() => { const r = ui.act({ type: "use", actor: p.id, furn: f.id, verb: "sit" }); if (r.ok) ui.open(null); }}><span className="ic" style={{ background: C.bg }}>🪑</span>Sit down</button> : null}
+    </Sheet>
+  );
+}
+
+/** A broken appliance: what is wrong, and the ways to get it going again. */
+export function FixtureSheet({ ui, furnId }: { ui: Ui; furnId: string }) {
+  const g = ui.g;
+  const p = g.player;
+  const f = g.map.furnitureById[furnId]!;
+  const fx = g.state.fixtures[f.id];
+  const kind = FIXTURES[f.kind];
+  if (!fx || !kind) return <InfoBody ui={ui} title={f.label} body="Nothing is wrong with it." />;
+  const hh = g.state.households[p.householdId]!;
+  const srcs = kitchenSources(g, p, f.buildingId);
+  const missing = fixtureMissing(g, f, srcs);
+  const chance = Math.max(0.1, Math.min(0.97, 0.55 + 0.13 * (effectiveLevel(p, kind.skill) - kind.difficulty) + (hasProf(p, kind.prof) ? 0.12 : 0)));
+  const due = fx.due ? dateTimeOf(fx.due) : null;
+  const store = g.state.containers[f.id];
+  if (!fx.broken) return <InfoBody ui={ui} title={cap(kind.name)} body="It's working again." />;
+  return (
+    <Sheet title={`The ${kind.name} isn't working`} sub={cap(fx.fault ?? "something has failed")} onClose={() => ui.open(null)} accent={C.negative}>
+      {f.kind === "fridge" ? <div className="card" style={{ color: C.negativeInk }}>Nothing in it is being kept cold. Food will go off as fast as it would on the counter.</div> : null}
+      {store ? <button className="act" style={{ width: "100%", marginBottom: 10 }} onClick={() => ui.open({ kind: "container", furn: f.id })}><span className="ic" style={{ background: C.bg }}>{furnitureIcon(f)}</span>Open it anyway</button> : null}
+      <div className="card">
+        <h3>{hh.rent ? `Report it to ${hh.landlord}` : "Book a repair"}</h3>
+        {due ? <div className="t2">Someone is coming {due.day === dateTimeOf(g.state.tick).day ? "today" : due.day === dateTimeOf(g.state.tick).day + 1 ? "tomorrow" : `on ${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][due.dow]}`} around {fmtTime(fx.due!)}{fx.by === "landlord" ? ", at no cost to you" : ""}.</div> : (
+          <>
+            <div className="t2">{hh.rent ? "As a tenant, appliance repairs are your landlord's to arrange and pay for. It usually takes a day or two." : "A repair firm will come out in a day or two and bill you for the visit."}</div>
+            <button className="btn primary" style={{ width: "100%", marginTop: 10 }} onClick={() => ui.act({ type: "report_fixture", actor: p.id, furn: f.id })}>{hh.rent ? "Report it" : "Book the repair"}</button>
+          </>
+        )}
+      </div>
+      <div className="card">
+        <h3>Fix it yourself</h3>
+        <div className="t2">About {kind.minutes} min · {SKILL_LABELS[kind.skill]} Lv {effectiveLevel(p, kind.skill)} (wants {kind.difficulty}) · {odds(chance)}</div>
+        <div className="t2">Needs {needText(kind.tools, [{ item: kind.part, qty: 1 }])}. If it goes wrong the part may be wasted.</div>
+        {fx.work ? <div className="t2">You've already put in {Math.round(fx.work / TICKS_PER_MINUTE)} min.</div> : null}
+        {missing.length ? <div className="t2" style={{ color: C.negativeInk }}>Missing {missing.join(", ")}</div> : null}
+        <button className="btn" style={{ width: "100%", marginTop: 10 }} disabled={missing.length > 0} onClick={() => { const r = ui.act({ type: "fix_fixture", actor: p.id, furn: f.id }); if (r.ok) ui.open(null); }}>{fx.work ? "Carry on with it" : "Have a go"}</button>
+      </div>
+    </Sheet>
+  );
+}
+
+function InfoBody({ ui, title, body }: { ui: Ui; title: string; body: string }) {
+  return <Sheet title={title} onClose={() => ui.open(null)}><div className="card">{body}</div></Sheet>;
+}
+
+/** One possession in detail: where it came from, what state it is in, and what can be done about that. */
+export function ItemSheet({ ui, itemId }: { ui: Ui; itemId: string }) {
+  const g = ui.g;
+  const p = g.player;
+  const s = g.state;
+  const found = locate(s.containers, itemId);
+  if (!found) return <InfoBody ui={ui} title="Gone" body="That is no longer here." />;
+  const it = found.it;
+  const d = ITEMS[it.def]!;
+  const root = rootOf(s, found.c.id);
+  const back = () => ui.open(root?.person === p.id ? { kind: "bag" } : { kind: "container", furn: root?.furn, cid: found.c.id });
+  const lvl = damageLevel(it);
+  const owner = it.ownerId === p.id || it.ownerId === p.householdId ? "Yours" : s.people[it.ownerId] ? `${s.people[it.ownerId]!.first}'s` : s.businesses[it.ownerId]?.name ?? s.households[it.ownerId]?.name ?? "Someone else's";
+  const year = dateTimeOf(it.since).y;
+  const origin = it.origin.startsWith("made:") ? (it.origin === `made:${p.id}` ? `You made it in ${year}` : `Made by ${s.people[it.origin.slice(5)]?.first ?? "someone"} in ${year}`) : it.origin.startsWith("shop:") ? `Bought at ${s.businesses[it.origin.slice(5)]?.name ?? "a shop"} in ${year}` : `Owned since ${year}`;
+  const here = buildingAt(g.map, p.pos.x, p.pos.y)?.id ?? null;
+  const mine = it.ownerId === p.id || it.ownerId === p.householdId;
+  const jobs = (["repair", "sharpen"] as const).map((job) => ({ job, spec: repairSpec(it, job) }));
+  const takeApart = Object.values(RECIPES).some((r) => r.station === "workbench" && r.output.item === it.def);
+  const qual = Object.entries(d.qualities ?? {}).map(([q, n]) => `${QUALITIES[q] ?? q}${n > 1 ? ` (good)` : ""}`).join(", ");
+  return (
+    <Sheet title={cap(d.name)} sub={`${owner} · ${origin}`} onClose={() => ui.open(null)} accent={C.assets}>
+      <button className="btn small" style={{ marginBottom: 10 }} onClick={back}>‹ Back</button>
+      <div className="card">
+        <div className="row" style={{ borderTop: "none", paddingTop: 0 }}><div className="grow">Condition</div><span className={lvl >= 4 ? "tag bad" : "tag"}>{conditionWord(it)}</span></div>
+        {it.quality !== 1 ? <div className="row"><div className="grow">Workmanship</div><span className="tag">{it.quality >= 1.2 ? "fine" : it.quality >= 0.95 ? "good" : it.quality >= 0.7 ? "rough" : "crude"}</span></div> : null}
+        {d.material ? <div className="row"><div className="grow">Made of</div><span>{d.material.replace("_", " ")}</span></div> : null}
+        {qual ? <div className="row"><div className="grow">Works as</div><span style={{ textAlign: "right" }}>{qual}</span></div> : null}
+        <div className="row"><div className="grow">Weight</div><span>{instanceWeight(it, s.containers).toFixed(2)} kg</span></div>
+        <div className="row"><div className="grow">Worth second-hand</div><b style={{ color: C.assetsInk }}>{formatMoney(Math.round(localPrice(instanceValueUs(it), COUNTRIES[s.country]!)), s.currency)}</b></div>
+        {it.uses ? <div className="row"><div className="grow">Used</div><span>{it.uses} time{it.uses === 1 ? "" : "s"}</span></div> : null}
+      </div>
+      {mine ? jobs.map(({ job, spec }) => {
+        if (typeof spec === "string") return job === "repair" && lvl >= 2 ? <div className="card muted" key={job}>{spec}</div> : null;
+        const srcs = kitchenSources(g, p, here);
+        const lackT = spec.tools.filter((t) => !srcs.some((c) => c.items.some((x) => x !== it && (ITEMS[x.def]!.qualities?.[t.quality] ?? 0) >= t.level && damageLevel(x) < 5))).map((t) => QUALITIES[t.quality] ?? t.quality);
+        const lackM = spec.materials.filter((m) => srcs.reduce((a, c) => a + countItem(c, m.item), 0) < m.qty).map((m) => `${m.qty} ${itemName(m.item, m.qty)}`);
+        const lack = [...lackT, ...lackM];
+        return (
+          <div className="card" key={job}>
+            <h3>{job === "sharpen" ? "Sharpen it" : "Mend it"}</h3>
+            <div className="t2">About {spec.minutes} min · {SKILL_LABELS[spec.skill]} Lv {effectiveLevel(p, spec.skill)} · {odds(repairChance(p, spec))}</div>
+            {spec.tools.length || spec.materials.length ? <div className="t2">Needs {needText(spec.tools, spec.materials)}</div> : null}
+            {lack.length ? <div className="t2" style={{ color: C.negativeInk }}>Missing {lack.join(", ")}</div> : null}
+            <button className="btn primary" style={{ width: "100%", marginTop: 10 }} disabled={lack.length > 0} onClick={() => { const r = ui.act({ type: "repair_item", actor: p.id, item: it.id, job }); if (r.ok) ui.open(null); }}>{job === "sharpen" ? "Sharpen" : "Mend"}</button>
+          </div>
+        );
+      }) : null}
+      {mine && takeApart ? <button className="act" style={{ width: "100%", marginBottom: 8 }} onClick={() => { const r = ui.act({ type: "disassemble", actor: p.id, item: it.id }); if (r.ok) back(); }}><span className="ic" style={{ background: C.bg }}>🪚</span>Take it apart for the materials</button> : null}
+      {mine && !found.c.id.startsWith("worn.") ? <button className="act" style={{ width: "100%" }} onClick={() => { const r = ui.act({ type: "discard_item", actor: p.id, item: it.id }); if (r.ok) back(); }}><span className="ic" style={{ background: C.bg }}>🗑️</span>Throw it out</button> : null}
+    </Sheet>
+  );
+}

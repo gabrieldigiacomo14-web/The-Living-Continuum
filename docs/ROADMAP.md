@@ -22,9 +22,9 @@ All phases are sequential where dependencies require; independent research may r
 - Phases 1 and 2 are covered at slice scope.
 - Phase 3 is under way, in this order:
   1. physiology, health and weather — **done** (STATUS checkpoint 2, D019–D023);
-  2. items and containers — next;
-  3. skills, activities, crafting, repair and maintenance;
-  4. movement and interaction quality.
+  2. items and containers — **done** (STATUS checkpoint 3, D026–D031);
+  3. skills, activities, crafting, repair and maintenance — **done at home scale** (STATUS checkpoint 4, D032–D035). Materials and tools for making things can only be bought once the hardware store is on the map;
+  4. movement and interaction quality — next.
 - Phase 4 has begun: NPC schedules, relationships, memories, illness and sick days.
 - After Phase 3: neighbourhood and employment, NPC initiative, economic provenance, AI dialogue and free-form actions, visuals, packaging and performance, aging and histories.
 

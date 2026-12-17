@@ -71,7 +71,7 @@ export interface Building {
 export type FurnitureKind =
   | "bed" | "wardrobe" | "desk" | "toilet" | "sink" | "shower" | "fridge" | "cupboard" | "stove" | "counter"
   | "coffee_maker" | "table" | "chair" | "couch" | "tv" | "bookshelf" | "plant" | "rug"
-  | "shelf" | "register" | "bench_work" | "parcel_shelf" | "crates" | "park_bench" | "bus_stop" | "mailbox";
+  | "shelf" | "register" | "bench_work" | "parcel_shelf" | "crates" | "park_bench" | "bus_stop" | "mailbox" | "workbench";
 
 export interface Furniture {
   id: string;

@@ -13,12 +13,15 @@
 import { TICKS_PER_HOUR, TICKS_PER_MINUTE, dateTimeOf, tickAt, ageOn, MONTH_NAMES } from "../core/time";
 import { formatMoney, COUNTRIES, localPrice } from "../economy/money";
 import { SKUS, ITEMS } from "../items/defs";
-import { addItems, countItem, takeItems } from "../items/inventory";
+import { countItem } from "../items/inventory";
+import { sellOff, shelfPacks, stockShelf } from "./possessions";
 import type { Game } from "./game";
 import { addMoodlet, clamp, fullName, skillLevel } from "./people";
 import type { Activity, Business, Decision, Person, Position } from "./types";
 import { remember, shiftText } from "./actions";
 import { healthDaily } from "./health";
+import { fixturesDaily } from "./craft";
+import { fadeSkills } from "./people";
 
 export function shopIsOpen(g: Game, biz: Business, tick = g.state.tick): boolean {
   const dt = dateTimeOf(tick);
@@ -112,6 +115,8 @@ export function closeShift(g: Game, p: Person, a: Activity): void {
 function walkInRate(skuId: string): number {
   const sku = SKUS[skuId]!;
   const base: Record<string, number> = { bakery: 0.35, dairy: 0.3, produce: 0.35, pantry: 0.15, drinks: 0.4, snacks: 0.35, frozen: 0.08, household: 0.06 };
+  // Pans and knives sell a few a week, not a few an hour.
+  if (ITEMS[sku.item]?.durable) return 0.012;
   return (base[sku.shelf] ?? 0.1) * (sku.units === 1 ? 1.4 : 1);
 }
 
@@ -140,14 +145,13 @@ export function walkInHour(g: Game, biz: Business, hourTick: number, staffed: bo
     const sku = SKUS[skuId]!;
     const want = poisson(g, walkInRate(skuId) * (HOUR_WEIGHT[h] ?? 0.5));
     if (want <= 0) continue;
-    const shelf = s.containers[biz.shelves[skuId]!]!;
-    const avail = Math.floor(countItem(shelf, sku.item) / sku.units);
-    const n = Math.min(want, avail);
+    const n = Math.min(want, shelfPacks(s, biz, skuId));
     if (n <= 0) {
       biz.totals.missedSales = (biz.totals.missedSales ?? 0) + want;
       continue;
     }
-    takeItems(shelf, sku.item, n * sku.units);
+    sellOff(s, biz, skuId, n);
+    void sku;
     revenue += n * biz.prices[skuId]!;
     packs += n;
     biz.totals[`sold:${skuId}`] = (biz.totals[`sold:${skuId}`] ?? 0) + n;
@@ -189,7 +193,7 @@ export function restock(g: Game, biz: Business): void {
     shelf.stacks = shelf.stacks.filter((st) => !(st.item === sku.item && ITEMS[st.item]?.shelfHours !== undefined && st.rot >= ITEMS[st.item]!.shelfHours! * TICKS_PER_HOUR));
     const wasted = before - countItem(shelf, sku.item, true);
     if (wasted > 0) biz.totals.wasteUnits = (biz.totals.wasteUnits ?? 0) + wasted;
-    const have = Math.floor(countItem(shelf, sku.item) / sku.units);
+    const have = shelfPacks(s, biz, skuId);
     const need = Math.max(0, biz.par[skuId]! - have);
     if (need <= 0) continue;
     const unitCost = Math.round(biz.prices[skuId]! * sku.costShare);
@@ -200,7 +204,7 @@ export function restock(g: Game, biz: Business): void {
     const affordable = Math.min(need, Math.floor(Math.max(0, g.ledger.balance(biz.accountId) - cost) / Math.max(1, unitCost)));
     if (affordable <= 0) continue;
     cost += affordable * unitCost;
-    addItems(s.containers[biz.shelves[skuId]!]!, sku.item, affordable * sku.units, `wholesale:${skuId}:d${day}`);
+    stockShelf(s, biz, skuId, affordable, `wholesale:${skuId}:d${day}`);
     lines.push(`${affordable}× ${sku.label}`);
   }
   if (cost > 0) {
@@ -244,7 +248,11 @@ function payRent(g: Game, hhId: string): void {
 export function runDailyJobs(g: Game): void {
   const s = g.state;
   const dt = dateTimeOf(s.tick);
-  if (due(g, "health", 4) !== null) healthDaily(g);
+  if (due(g, "health", 4) !== null) {
+    healthDaily(g);
+    fixturesDaily(g);
+    for (const p of Object.values(s.people)) fadeSkills(p, s.tick);
+  }
   if (dt.d === 15 && due(g, "debts", 9.5) !== null) collectDebts(g);
   if (due(g, "restock", 6) !== null) for (const biz of Object.values(s.businesses)) if (biz.kind === "grocery") restock(g, biz);
   if (dt.dow === 0 && due(g, "ownerDraw", 6.1) !== null) {

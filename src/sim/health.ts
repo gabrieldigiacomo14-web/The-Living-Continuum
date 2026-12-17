@@ -11,6 +11,7 @@ import { formatMoney, COUNTRIES, localPrice } from "../economy/money";
 import { buildingAt } from "../world/map";
 import { fluSeason, respiratorySeason, weatherAt, dayMeanTemp } from "../world/weather";
 import { bmi, clamp, dailyReview, emptyStomach, metabolise, sleepDebtStep, thermalStep, bodyDay, outfitFor, OUTFITS } from "./body";
+import { countItem, takeItems } from "../items/inventory";
 import type { Game } from "./game";
 import type { Condition, Person } from "./types";
 
@@ -611,6 +612,31 @@ export function bodyMinute(g: Game, p: Person): void {
   thermalStep(p, 1, outdoors ? w.tempC : 21, w.rain, outdoors);
 }
 
+/**
+ * What a sensible adult does for themselves at home: wash and cover a
+ * wound, strap a sprain, take something for pain or a cold. Supplies come
+ * out of the household's own cabinet and run out.
+ */
+function selfCareAtHome(g: Game, p: Person): void {
+  if (!p.body.conditions.length) return;
+  const stores = Object.values(g.state.containers).filter((c) => c.ownerId === p.householdId && !c.inItem);
+  const useOne = (item: string): boolean => {
+    const c = stores.find((x) => countItem(x, item, true) > 0);
+    if (!c) return false;
+    takeItems(c, item, 1, true);
+    return true;
+  };
+  const has = (item: string) => stores.some((x) => countItem(x, item, true) > 0);
+  applyCare(g, p, "cleaned");
+  const open = p.body.conditions.some((c) => ["cut", "burn", "infected_wound"].includes(c.def) && !c.care.bandaged);
+  if (open && has("bandage") && applyCare(g, p, "bandaged")) useOne("bandage");
+  if (p.body.conditions.some((c) => c.def === "sprain" && !c.care.braced) && has("elastic_bandage") && applyCare(g, p, "braced")) useOne("elastic_bandage");
+  const mods = bodyMods(p, g.state.tick);
+  if (mods.pain >= 25 && has("ibuprofen") && takeMedicine(g, p, "analgesic").ok) useOne("ibuprofen");
+  const stuffy = p.body.conditions.some((c) => (c.def === "cold" || c.def === "flu") && c.stage > 0);
+  if (stuffy && has("cold_tablet") && takeMedicine(g, p, "cold_relief").ok) useOne("cold_tablet");
+}
+
 /** Every game hour, for everyone. */
 export function healthHour(g: Game): void {
   const s = g.state;
@@ -625,6 +651,7 @@ export function healthHour(g: Game): void {
       const w = weatherAt(s.seed, t);
       p.outfit = { ...OUTFITS[outfitFor(w.tempC, w.rain, p.wardrobe)]! };
     }
+    if (!p.isPlayer && p.homeId && p.activity?.kind !== "sleep" && buildingAt(g.map, p.pos.x, p.pos.y)?.id === p.homeId) selfCareAtHome(g, p);
     // Dehydration and lost sleep bring on headaches; heat and effort, heat exhaustion.
     if ((p.needs.water < -150 || p.body.sleepDebt > 14) && p.activity?.kind !== "sleep" && g.rng.chance(0.12)) addCondition(g, p, "headache", p.needs.water < -150 ? "dehydration" : "lack of sleep", 0.9);
     if (p.body.temp >= 85 && p.needs.water < 600 && g.rng.chance(0.3)) addCondition(g, p, "heat_exhaustion", "heat and exertion", 1);

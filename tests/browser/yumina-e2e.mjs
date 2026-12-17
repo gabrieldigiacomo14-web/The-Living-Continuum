@@ -68,6 +68,8 @@ async function useFurniture(id, expectSel) {
   await page.waitForTimeout(100);
   await S(() => { window.__lc.cam.follow = true; });
   await frame.waitForSelector(expectSel, { timeout: 90000 });
+  // A sheet ignores presses for a moment after it opens (click-through guard), as a person would.
+  await page.waitForTimeout(450);
 }
 const closeSheet = () => frame.click(".lc .sheet .close");
 
@@ -111,6 +113,28 @@ try {
   }
   const p1 = await S(() => ({ ...window.__lc.g.player.pos }));
   step("direct control moves the player smoothly (not tile steps)", Math.hypot(p1.x - p0.x, p1.y - p0.y) > 0.3, `moved ${Math.hypot(p1.x - p0.x, p1.y - p0.y).toFixed(2)} m to (${p1.x.toFixed(2)}, ${p1.y.toFixed(2)})`);
+
+  // The same by hand at 30×: steering runs the clock at 1×, so walking stays controllable.
+  {
+    await S(() => { window.__lc.g.state.speed = 30; });
+    const a0 = await S(() => ({ ...window.__lc.g.player.pos, tick: window.__lc.g.state.tick }));
+    let cdp = null;
+    if (isTouch) {
+      const b = await box();
+      cdp = await page.context().newCDPSession(page);
+      const sx = b.x + vp.width * 0.25, sy = b.y + vp.height * 0.8;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: sx, y: sy, id: 1 }] });
+      for (let i = 1; i <= 8; i++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: sx - i * 6, y: sy, id: 1 }] }); await page.waitForTimeout(30); }
+    } else await page.keyboard.down("a");
+    const tHold = await S(() => window.__lc.g.state.tick);
+    await page.waitForTimeout(800);
+    const a1 = await S(() => ({ ...window.__lc.g.player.pos, tick: window.__lc.g.state.tick, eff: window.__lc.g.effectiveSpeed(), sel: window.__lc.g.state.speed }));
+    await S(() => { window.__lc.g.state.speed = 3; });
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    else await page.keyboard.up("a");
+    const moved = Math.hypot(a1.x - a0.x, a1.y - a0.y);
+    step("steering by hand at 30× stays at walking pace and the clock drops to 1× meanwhile", a1.eff === 1 && a1.sel === 30 && moved > 0.2 && moved < 2.2 && a1.tick - tHold < 60, `moved ${moved.toFixed(2)} m in 0.8 s; clock advanced ${a1.tick - tHold} s (30× would be about 720)`);
+  }
 
   // The fridge: throw out what has spoiled.
   const fridge = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "fridge" && f.buildingId === window.__lc.g.player.homeId).id);
@@ -195,7 +219,7 @@ try {
   // Return home: put the groceries away, use the toilet, eat.
   const fr = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "fridge" && f.buildingId === window.__lc.g.player.homeId).id);
   await useFurniture(fr, ".lc .sheet");
-  const putAll = frame.locator(".lc .sheet button", { hasText: /Put all groceries away|^Put in$/ }).first();
+  const putAll = frame.locator(".lc .sheet button", { hasText: /Put everything away|^Put in$/ }).first();
   const bagBefore = await S(() => window.__lc.g.state.containers[window.__lc.g.player.bagId].stacks.reduce((a, s) => a + s.qty, 0));
   if (await putAll.count()) await putAll.click();
   const bagAfter = await S(() => window.__lc.g.state.containers[window.__lc.g.player.bagId].stacks.reduce((a, s) => a + s.qty, 0));
@@ -221,6 +245,86 @@ try {
     step("cook dinner from real ingredients", false, "no recipe available");
     await closeSheet();
   }
+  // Possessions: the kitchen drawers hold individual tools; take one and put it back.
+  await closeSheet().catch(() => {});
+  await useFurniture(stove, ".lc .sheet");
+  await frame.locator(".lc .sheet button", { hasText: /Open the kitchen drawers/ }).click();
+  await frame.waitForSelector(".lc .sheet h3");
+  await page.waitForTimeout(450);
+  await shot("08b-drawers");
+  const inv = () => S(() => {
+    const g = window.__lc.g;
+    const all = Object.values(g.state.containers).flatMap((c) => c.items.map((i) => i.id));
+    const drawers = Object.values(g.state.containers).find((c) => c.kind === "drawer" && c.ownerId === g.player.householdId);
+    return { total: all.length, unique: new Set(all).size, drawer: drawers.items.length, bag: g.state.containers[g.player.bagId].items.length, used: drawers.items.reduce((a, i) => a + i.uses, 0) };
+  });
+  const i0 = await inv();
+  await frame.locator(".lc .sheet button", { hasText: /^Take$/ }).first().click();
+  const i1 = await inv();
+  await frame.locator(".lc .sheet button", { hasText: /^Put in$/ }).first().click();
+  const i2 = await inv();
+  step("take a tool from the drawers and put it back, nothing duplicated", i1.bag === i0.bag + 1 && i1.drawer === i0.drawer - 1 && i2.drawer === i0.drawer && i2.total === i0.total && i2.unique === i2.total, `drawers ${i0.drawer} → ${i1.drawer} → ${i2.drawer}; ${i2.total} possessions in the world, all distinct; tool uses recorded ${i2.used}`);
+  await closeSheet().catch(() => {});
+  // Medicine cabinet: supplies are there; a bandage is refused when there is no wound, and is not used up.
+  const bsink = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "sink" && f.label.startsWith("Bathroom") && f.buildingId === window.__lc.g.player.homeId).id);
+  await useFurniture(bsink, ".lc .sheet");
+  await frame.locator(".lc .sheet button", { hasText: /Open the medicine cabinet/ }).click();
+  await frame.waitForSelector(".lc .sheet h3");
+  await page.waitForTimeout(450);
+  await shot("08c-cabinet");
+  const band = () => S((id) => window.__lc.g.state.containers[id].stacks.filter((x) => x.item === "bandage").reduce((a, x) => a + x.qty, 0), bsink);
+  const b0 = await band();
+  await frame.locator(".lc .sheet button", { hasText: /^Apply$/ }).first().click();
+  const b1 = await band();
+  const lastR = await S(() => { const g = window.__lc.g; return g.state.receiptOrder.length ? g.state.receipts[g.state.receiptOrder[g.state.receiptOrder.length - 1]].text : ""; });
+  step("medicine cabinet: a bandage is not wasted when there is no wound", b0 > 0 && b1 === b0, `bandages ${b0} → ${b1}; “${lastR}”`);
+  await closeSheet().catch(() => {});
+  // One possession in detail: its condition, where it came from, and what sharpening it would take.
+  await useFurniture(stove, ".lc .sheet");
+  await frame.locator(".lc .sheet button", { hasText: /Open the kitchen drawers/ }).click();
+  await frame.waitForSelector(".lc .sheet h3");
+  await frame.locator('.lc .sheet [role="button"][aria-label*="knife"]').first().click();
+  await frame.locator(".lc .sheet .row", { hasText: /Worth second-hand/ }).waitFor({ timeout: 8000 }).catch(() => {});
+  await shot("08d-item");
+  const itemTxt = await frame.locator(".lc .sheet").innerText();
+  step("a possession shows its condition, history, use and second-hand worth", /Condition/.test(itemTxt) && /Owned since \d{4}/.test(itemTxt) && /Works as/.test(itemTxt) && /Worth second-hand/.test(itemTxt), itemTxt.replace(/\s+/g, " ").slice(0, 200));
+  await closeSheet().catch(() => {});
+  // The dining table doubles as a place to make things; without tools and wood nothing can be started.
+  const table = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "table" && f.buildingId === window.__lc.g.player.homeId).id);
+  await useFurniture(table, ".lc .sheet");
+  await shot("08e-table");
+  const makeBtns = await frame.locator(".lc .sheet button", { hasText: /^Make$/ }).count();
+  const makeOff = await frame.locator(".lc .sheet button:disabled", { hasText: /^Make$/ }).count();
+  const jobs0 = await S(() => Object.keys(window.__lc.g.state.jobs).length);
+  step("the table lists what could be made and what is missing", makeBtns >= 4 && makeOff === makeBtns && jobs0 === 0, `${makeBtns} things to make, ${makeOff} unavailable for want of tools or materials`);
+  await closeSheet().catch(() => {});
+  // Study: a book raises theory, not practice.
+  const books = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "bookshelf" && f.buildingId === window.__lc.g.player.homeId).id);
+  await useFurniture(books, ".lc .sheet");
+  await shot("08f-books");
+  const sk0 = await S(() => ({ th: window.__lc.g.player.theory.repair ?? 0, pr: window.__lc.g.player.skills.repair }));
+  await frame.locator(".lc .sheet .row", { hasText: /maintenance manual/i }).locator("button").click();
+  await until(() => window.__lc.g.player.activity?.kind === "study", null, 20000, "start studying");
+  await until((t) => (window.__lc.g.player.theory.repair ?? 0) >= t + 3, sk0.th, 60000, "study a few minutes");
+  await frame.locator(".lc button", { hasText: /^Stop$/ }).first().click();
+  const sk1 = await S(() => ({ th: window.__lc.g.player.theory.repair ?? 0, pr: window.__lc.g.player.skills.repair, a: window.__lc.g.player.activity?.kind ?? null }));
+  step("studying a book raises theory, not practice", sk1.th > sk0.th && sk1.pr === sk0.pr && sk1.a === null, `repair theory ${sk0.th} → ${Math.round(sk1.th)}, practice ${sk0.pr} → ${sk1.pr}`);
+  // A breakdown, arranged here because real ones come about once a year: the tenant reports it and pays nothing.
+  const tv = await S(() => {
+    const g = window.__lc.g;
+    const f = g.map.furniture.find((x) => x.kind === "tv" && x.buildingId === g.player.homeId);
+    const fx = g.state.fixtures[f.id];
+    fx.broken = g.state.tick;
+    fx.fault = "the power board has failed";
+    return f.id;
+  });
+  const balTv = await S(() => window.__lc.g.ledger.balance(window.__lc.g.player.accountId));
+  await useFurniture(tv, ".lc .sheet");
+  await shot("08g-broken");
+  await frame.locator(".lc .sheet button", { hasText: /^Report it$/ }).click();
+  const fxAfter = await S((id) => { const g = window.__lc.g; const fx = g.state.fixtures[id]; return { due: fx.due ?? 0, by: fx.by ?? "", bal: g.ledger.balance(g.player.accountId), now: g.state.tick, act: g.player.activity?.kind ?? null }; }, tv);
+  step("a broken appliance (arranged) opens a repair screen; the landlord is told and the tenant pays nothing", fxAfter.by === "landlord" && fxAfter.due > fxAfter.now && fxAfter.bal === balTv && fxAfter.act !== "watch_tv", `visit in ${((fxAfter.due - fxAfter.now) / 3600).toFixed(1)} h by ${fxAfter.by}; balance unchanged`);
+  await closeSheet().catch(() => {});
   const toilet = await S(() => window.__lc.g.map.furniture.find((f) => f.kind === "toilet" && f.buildingId === window.__lc.g.player.homeId).id);
   await useFurniture(toilet, ".lc .chip");
   await until(() => window.__lc.g.player.activity?.kind === "toilet" || window.__lc.g.player.needs.bladder < 5, null, 60000, "reach the toilet").catch(() => {});

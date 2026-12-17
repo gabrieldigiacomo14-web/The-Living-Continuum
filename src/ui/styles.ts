@@ -20,6 +20,7 @@ export const CSS = `
 .lc .speeds{display:flex;padding:3px;gap:2px;align-items:center}
 .lc .speeds button{min-width:38px;height:38px;border-radius:12px;font-size:12.5px;font-weight:650;color:${C.inkSoft}}
 .lc .speeds button.on{background:${C.ink};color:${C.card}}
+.lc .speeds button.held{box-shadow:inset 0 0 0 2px ${C.ink};color:${C.ink}}
 .lc .money{padding:8px 12px;font-weight:700;font-size:15px;color:${C.assetsInk};white-space:nowrap}
 .lc .money small{display:block;font-weight:500;font-size:11px;color:${C.inkSoft}}
 .lc .spacer{flex:1}

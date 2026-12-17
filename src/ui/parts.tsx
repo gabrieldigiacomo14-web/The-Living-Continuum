@@ -55,9 +55,24 @@ export function Ring({ value, color, icon, label }: { value: number; color: stri
   );
 }
 
+// A tap on the world that opens a sheet is followed, on touch screens, by
+// the browser's own click about 300 ms later, at the same spot. By then the
+// sheet is there, and the click pressed whatever button had appeared under
+// the finger. Sheets opened from the world ignore presses for a moment.
+let guardUntil = 0;
+export function guardSheet(ms = 380): void {
+  guardUntil = Date.now() + ms;
+}
+function swallowGhost(e: { stopPropagation: () => void; preventDefault: () => void }): void {
+  if (Date.now() < guardUntil) {
+    e.stopPropagation();
+    e.preventDefault();
+  }
+}
+
 export function Sheet({ title, sub, onClose, children, accent }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; accent?: string }) {
   return (
-    <div className="sheet-wrap" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="sheet-wrap" onClickCapture={swallowGhost} onPointerDown={(e) => e.target === e.currentTarget && Date.now() > guardUntil && onClose()}>
       <div className="sheet" role="dialog" aria-label={title} style={accent ? { borderTop: `4px solid ${accent}` } : undefined}>
         <div className="sheet-h">
           <div style={{ flex: 1, minWidth: 0 }}>

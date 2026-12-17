@@ -89,8 +89,8 @@ describe("money", () => {
 
 describe("inventory", () => {
   it("moves goods without creating or destroying them", () => {
-    const a: Container = { id: "a", ownerId: "x", capacity: 100, rotRate: 1, stacks: [], label: "A" };
-    const b: Container = { id: "b", ownerId: "x", capacity: 100, rotRate: 1, stacks: [], label: "B" };
+    const a: Container = { id: "a", ownerId: "x", capacity: 100, rotRate: 1, stacks: [], items: [], label: "A" };
+    const b: Container = { id: "b", ownerId: "x", capacity: 100, rotRate: 1, stacks: [], items: [], label: "B" };
     addItems(a, "apple", 6, "test", 0);
     expect(moveItems(a, b, "apple", 4, false)).toBe(4);
     expect(totalUnits(a) + totalUnits(b)).toBe(6);

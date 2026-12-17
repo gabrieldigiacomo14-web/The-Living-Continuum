@@ -4,8 +4,12 @@
 
 import { TICKS_PER_HOUR, TICKS_PER_MINUTE, dateTimeOf, tickAt } from "../core/time";
 import { formatMoney } from "../economy/money";
-import { ITEMS, RECIPES, SKUS, itemName } from "../items/defs";
-import { addItems, countItem, isSpoiled, moveItems, roomFor, staleness, takeItems, type Container } from "../items/inventory";
+import { ITEMS, QUALITIES, RECIPES, SKUS, itemName } from "../items/defs";
+import {
+  addItems, conditionWord, containerWeight, countItem, findTool, freeVolume, insideId, instanceWeight, isSpoiled, locate, moveInstance, moveItems, roomFor,
+  staleness, takeItems, usedVolume, wearTool, whyNotInto, type Container, type ItemInstance,
+} from "../items/inventory";
+import { POCKETS_KG, POCKETS_L, carriedContainers, carriedKg, carrierOf, carryLimits, destroyItem, handsId, rootOf, shelfPacks, syncCarry, wornId } from "./possessions";
 import { buildingAt, type Furniture } from "../world/map";
 import type { Game } from "./game";
 import { addMoodlet, clamp, fullName, practice, skillLevel, WATER_FULL } from "./people";
@@ -13,6 +17,7 @@ import { ingest, tooFull, OUTFITS } from "./body";
 import { applyCare, bodyMods, riskCooking, riskFromFood, riskLifting, takeMedicine, touch } from "./health";
 import type { Activity, Intent, Person, Receipt, UseVerb } from "./types";
 import { closeShift, shiftWindow, cashierOnDuty, shopIsOpen } from "./economy";
+import { FIXTURES, abandonJob, craft, disassemble, finishCraft, finishRepair, fixFixture, fixtureWorks, repairItem, reportFixture, study, studyMinute, type CraftCtx } from "./craft";
 import { resolveTalk } from "./dialogue";
 
 const RECEIPT_LIMIT = 80;
@@ -56,6 +61,25 @@ function handle(g: Game, p: Person, it: Intent): Result {
     case "eat": return eat(g, p, it.container, it.item, !!it.force);
     case "use_item": return useItem(g, p, it.container, it.item);
     case "dress": return dress(g, p, it.furn, it.outfit);
+    case "move_item": return moveItem(g, p, it.item, it.to);
+    case "wear_bag": return wearBag(g, p, it.item);
+    case "discard_item": return discardItem(g, p, it.item);
+    case "craft": return craft(g, p, craftCtx(g, p), it.furn, it.recipe);
+    case "abandon_job": return abandonJob(g, p, craftCtx(g, p), it.furn);
+    case "repair_item": {
+      const found = itemInReach(g, p, it.item);
+      if (typeof found === "string") return { ok: false, text: found };
+      return repairItem(g, p, craftCtx(g, p), found.it, found.c, it.job, buildingAt(g.map, p.pos.x, p.pos.y)?.id ?? null);
+    }
+    case "disassemble": {
+      const found = itemInReach(g, p, it.item);
+      if (typeof found === "string") return { ok: false, text: found };
+      if (!ownedBy(p, found.it.ownerId)) return { ok: false, text: "That isn't yours to take apart." };
+      return disassemble(g, p, craftCtx(g, p), found.it, buildingAt(g.map, p.pos.x, p.pos.y)?.id ?? null);
+    }
+    case "fix_fixture": return fixFixture(g, p, craftCtx(g, p), it.furn);
+    case "report_fixture": return reportFixture(g, p, craftCtx(g, p), it.furn);
+    case "study": return study(g, p, craftCtx(g, p), it.furn, it.skill, it.until);
     case "cook": return cook(g, p, it.furn, it.recipe);
     case "buy": return buy(g, p, it.shop, it.lines);
     case "work": return work(g, p, it.position);
@@ -66,6 +90,15 @@ function handle(g: Game, p: Person, it: Intent): Result {
       stopActivity(g, p, null);
       return { ok: true, text: "Stopped." };
   }
+}
+
+function craftCtx(g: Game, p: Person): CraftCtx {
+  return {
+    sources: (b) => kitchenSources(g, p, b),
+    start: (a) => startActivity(g, p, a),
+    near: (f) => distToFurn(p, f) <= REACH,
+    mayUse: (b) => mayUseIn(g, p, b),
+  };
 }
 
 // ── Validation helpers ────────────────────────────────────────────────
@@ -86,16 +119,27 @@ export function mayUseIn(g: Game, p: Person, buildingId: string | null): boolean
   return true;
 }
 
+/**
+ * Whether a person may open a container. What counts is where it ultimately
+ * sits: a kit inside someone's bag is theirs, a toolbox in a cupboard is the
+ * household's.
+ */
 export function mayAccessContainer(g: Game, p: Person, c: Container): boolean {
-  if (c.ownerId === p.id || c.ownerId === p.householdId) return true;
-  const biz = g.state.businesses[c.ownerId];
+  const at = rootOf(g.state, c.id);
+  if (!at) return false;
+  if (at.person) return at.person === p.id;
+  const root = at.root;
+  if (root.ownerId === p.id || root.ownerId === p.householdId) return true;
+  const biz = g.state.businesses[root.ownerId];
   if (biz && biz.kind === "parcel_depot") return p.positionIds.some((id) => g.state.positions[id]?.businessId === biz.id);
   return false;
 }
 
 function reach(g: Game, p: Person, containerId: string): string | null {
-  if (containerId === p.bagId) return null;
-  const f = g.map.furnitureById[containerId];
+  const at = rootOf(g.state, containerId);
+  if (!at) return "That container is not here.";
+  if (at.person) return at.person === p.id ? null : "That's someone else's.";
+  const f = g.map.furnitureById[at.furn!];
   if (!f) return "That container is not here.";
   if (distToFurn(p, f) > REACH) return `You need to be next to the ${f.label.toLowerCase()}.`;
   return null;
@@ -131,6 +175,8 @@ function use(g: Game, p: Person, furnId: string, verb: UseVerb, until?: number):
   if (distToFurn(p, f) > REACH) return { ok: false, text: `Walk over to the ${f.label.toLowerCase()} first.` };
   const t = g.state.tick;
   const m = TICKS_PER_MINUTE;
+  const appliance = verb === "shower" ? f : verb === "watch_tv" ? (f.kind === "tv" ? f : g.map.furniture.find((x) => x.kind === "tv" && x.buildingId === f.buildingId)) : undefined;
+  if (appliance && !fixtureWorks(g.state, appliance.id)) return { ok: false, text: `The ${FIXTURES[appliance.kind]!.name} isn't working: ${g.state.fixtures[appliance.id]!.fault}.` };
   switch (verb) {
     case "sleep": {
       if (p.needs.energy > 92 && !until) return { ok: false, text: "You're not tired enough to sleep." };
@@ -185,7 +231,10 @@ function take(g: Game, p: Person, cid: string, item: string, qty: number): Resul
   const bag = g.state.containers[p.bagId]!;
   const have = countItem(c, item, true);
   if (have < qty) return { ok: false, text: `There ${have === 1 ? "is" : "are"} only ${have} ${itemName(item, have)}.` };
+  if (c === bag) return { ok: false, text: "You're already carrying that." };
   if (roomFor(bag, item) < qty) return { ok: false, text: "Your bag is too full." };
+  if (roomFor(bag, item, g.state.containers) < qty) return { ok: false, text: "Your bag can't take that much weight." };
+  if (tooHeavy(g, p, (ITEMS[item]?.weight ?? 0) * qty, c)) return { ok: false, text: "That's more than you can carry." };
   const n = moveItems(c, bag, item, qty, true);
   return { ok: true, text: `Took ${n} ${itemName(item, n)}.` };
 }
@@ -196,29 +245,156 @@ function store(g: Game, p: Person, cid: string, item: string, qty: number): Resu
   const bag = g.state.containers[p.bagId]!;
   if (!Number.isInteger(qty) || qty <= 0) return { ok: false, text: "Invalid quantity." };
   if (countItem(bag, item, true) < qty) return { ok: false, text: "You aren't carrying that many." };
-  if (roomFor(c, item) < qty) return { ok: false, text: `The ${c.label.toLowerCase()} is full.` };
+  if (c === bag) return { ok: false, text: "It's already in your bag." };
+  if (roomFor(c, item, g.state.containers) < qty) return { ok: false, text: `The ${c.label.toLowerCase()} is full.` };
   const n = moveItems(bag, c, item, qty, true);
   return { ok: true, text: `Put ${n} ${itemName(item, n)} in the ${c.label.toLowerCase()}.` };
+}
+
+/** True if adding this weight would take a person past what they can carry at all. */
+function tooHeavy(g: Game, p: Person, addKg: number, from?: Container): boolean {
+  if (from && rootOf(g.state, from.id)?.person === p.id) return false; // already carrying it
+  return carriedKg(g.state, p) + addKg > carryLimits(p).max + 1e-9;
+}
+
+/** Where something belongs at home: frozen food in the freezer, medicine in the cabinet, pans in the drawers. */
+function homeSpots(g: Game, p: Person, defId: string): Container[] {
+  const hh = g.state.households[p.householdId];
+  const def = ITEMS[defId];
+  if (!hh?.homeId || !def) return [];
+  const all = Object.values(g.state.containers).filter((c) => {
+    const f = g.map.furnitureById[c.at ?? c.id];
+    return f && f.buildingId === hh.homeId && c.ownerId === hh.id && !c.inItem;
+  });
+  const order: string[] =
+    def.category === "medicine" ? ["cabinet"] :
+    def.category === "kitchenware" ? ["drawer", "cupboard"] :
+    def.category === "tool" || def.category === "bag" || def.category === "material" ? ["cupboard", "drawer"] :
+    def.category === "household" || def.category === "misc" ? [] :
+    def.frozen ? ["freezer", "fridge"] : def.chilled ? ["fridge"] : ["cupboard", "fridge"];
+  return order.flatMap((k) => all.filter((c) => c.kind === k));
 }
 
 function putaway(g: Game, p: Person): Result {
   const hh = g.state.households[p.householdId];
   const here = buildingAt(g.map, p.pos.x, p.pos.y);
-  if (!hh || !hh.homeId || here?.id !== hh.homeId) return { ok: false, text: "You can only put groceries away at home." };
+  if (!hh || !hh.homeId || here?.id !== hh.homeId) return { ok: false, text: "You can only put things away at home." };
   const bag = g.state.containers[p.bagId]!;
+  const hands = g.state.containers[handsId(p.id)]!;
   let moved = 0;
-  for (const s of [...bag.stacks]) {
-    const def = ITEMS[s.item];
-    if (!def || def.category === "household" || def.category === "misc") continue;
-    const prefer = hh.storage.map((id) => g.state.containers[id]!).sort((a, b) => (def.chilled ? a.rotRate - b.rotRate : b.rotRate - a.rotRate));
-    for (const c of prefer) {
-      const n = moveItems(bag, c, s.item, s.qty, true);
-      moved += n;
-      if (n >= s.qty) break;
+  for (const src of [bag, hands]) {
+    for (const s of [...src.stacks]) {
+      let left = s.qty;
+      for (const c of homeSpots(g, p, s.item)) {
+        const n = moveItems(src, c, s.item, left, true, g.state.containers);
+        moved += n;
+        left -= n;
+        if (left <= 0) break;
+      }
+    }
+    for (const it of [...src.items]) {
+      for (const c of homeSpots(g, p, it.def)) {
+        if (moveInstance(g.state.containers, it.id, c) === null) {
+          moved++;
+          break;
+        }
+      }
     }
   }
   if (moved === 0) return { ok: false, text: "Nothing to put away." };
   return { ok: true, text: `Put away ${moved} item${moved === 1 ? "" : "s"}.` };
+}
+
+// ── Individual possessions ───────────────────────────────────────────
+
+function ownedBy(p: Person, ownerId: string): boolean {
+  return ownerId === p.id || ownerId === p.householdId;
+}
+
+/** Finds a possession the person can lay hands on right now, or says why not. */
+function itemInReach(g: Game, p: Person, itemId: string): { c: Container; it: ItemInstance } | string {
+  const found = locate(g.state.containers, itemId);
+  if (!found) return "That isn't here any more.";
+  if (!mayAccessContainer(g, p, found.c)) return "That's not yours.";
+  const r = reach(g, p, found.c.id);
+  if (r) return r;
+  return found;
+}
+
+function moveItem(g: Game, p: Person, itemId: string, toId: string): Result {
+  const s = g.state;
+  const found = itemInReach(g, p, itemId);
+  if (typeof found === "string") return { ok: false, text: found };
+  const to = s.containers[toId === "bag" ? p.bagId : toId === "hands" ? handsId(p.id) : toId];
+  if (!to) return { ok: false, text: "There's nowhere like that to put it." };
+  if (to.id === wornId(p.id)) return { ok: false, text: "Use “wear” to put a bag on." };
+  if (!mayAccessContainer(g, p, to)) return { ok: false, text: "That isn't yours to use." };
+  const r = reach(g, p, to.id);
+  if (r) return { ok: false, text: r };
+  const def = ITEMS[found.it.def]!;
+  const bag = s.containers[p.bagId]!;
+  if (found.c.id === wornId(p.id) && (usedVolume(bag) > POCKETS_L + 1e-9 || containerWeight(bag, s.containers) > POCKETS_KG + 1e-9)) {
+    return { ok: false, text: `Empty your ${def.name} before you take it off.` };
+  }
+  const toMe = rootOf(s, to.id)?.person === p.id;
+  if (toMe && tooHeavy(g, p, instanceWeight(found.it, s.containers), found.c)) return { ok: false, text: "That's more than you can carry." };
+  const why = moveInstance(s.containers, itemId, to);
+  if (why) return { ok: false, text: why };
+  syncCarry(s, p);
+  const where = to.kind === "hands" ? "in your hands" : to.kind === "bag" ? "in your bag" : `in the ${to.label.toLowerCase()}`;
+  return { ok: true, text: `${cap(def.name)}: now ${where}.` };
+}
+
+function wearBag(g: Game, p: Person, itemId: string): Result {
+  const s = g.state;
+  const found = itemInReach(g, p, itemId);
+  if (typeof found === "string") return { ok: false, text: found };
+  const def = ITEMS[found.it.def]!;
+  if (!def.storage?.wearable) return { ok: false, text: `You can't wear ${withArticle(def.name)}.` };
+  if (found.it.damage >= 4000) return { ok: false, text: `The ${def.name} is torn beyond use.` };
+  const worn = s.containers[wornId(p.id)]!;
+  const bag = s.containers[p.bagId]!;
+  const old = carrierOf(s, p);
+  if (old === found.it) return { ok: false, text: "You're already wearing it." };
+  const inside = s.containers[insideId(itemId)];
+  if (inside && (inside.stacks.length || inside.items.length)) return { ok: false, text: `Empty the ${def.name} first.` };
+  // What you carry has to fit in the new bag (less the new bag itself, if it was packed in the old one).
+  const selfVol = found.c === bag ? def.volume : 0;
+  const selfKg = found.c === bag ? def.weight : 0;
+  if (usedVolume(bag) - selfVol > POCKETS_L + def.storage.litres + 1e-9) return { ok: false, text: `What you're carrying won't fit in the ${def.name}.` };
+  if (containerWeight(bag, s.containers) - selfKg > POCKETS_KG + def.storage.kg + 1e-9) return { ok: false, text: `What you're carrying is too heavy for the ${def.name}.` };
+  // Swap: the new bag goes on, the old one takes its place.
+  const from = found.c;
+  from.items.splice(from.items.indexOf(found.it), 1);
+  worn.items = [found.it];
+  syncCarry(s, p);
+  if (old) {
+    const spot = [from, s.containers[handsId(p.id)]!, bag].find((c) => whyNotInto(s.containers, old, c) === null);
+    if (!spot) {
+      // Nowhere for the old bag: undo.
+      worn.items = [old];
+      from.items.push(found.it);
+      syncCarry(s, p);
+      return { ok: false, text: `Put your ${ITEMS[old.def]!.name} down somewhere first.` };
+    }
+    spot.items.push(old);
+  }
+  found.it.ownerId = ownedBy(p, found.it.ownerId) ? found.it.ownerId : p.id;
+  return { ok: true, text: `You're now carrying your things in the ${def.name} (${POCKETS_L + def.storage.litres} L).` };
+}
+
+function discardItem(g: Game, p: Person, itemId: string): Result {
+  const found = itemInReach(g, p, itemId);
+  if (typeof found === "string") return { ok: false, text: found };
+  if (!ownedBy(p, found.it.ownerId)) return { ok: false, text: "That isn't yours to throw away." };
+  if (found.c.id === wornId(p.id)) return { ok: false, text: "Take it off first." };
+  const name = ITEMS[found.it.def]!.name;
+  const word = conditionWord(found.it);
+  const why = destroyItem(g.state, itemId);
+  if (why) return { ok: false, text: why };
+  p.counters.discarded = (p.counters.discarded ?? 0) + 1;
+  g.log(`${p.isPlayer ? "You" : p.first} threw out a ${word} ${name}.`, "info");
+  return { ok: true, text: `Threw out the ${name}.` };
 }
 
 function discard(g: Game, p: Person, cid: string, item: string): Result {
@@ -286,16 +462,28 @@ function eat(g: Game, p: Person, cid: string, item: string, force = false): Resu
   return { ok: true, text: `${def.category === "drink" ? "Drinking" : "Eating"} ${withArticle(def.name)}.` };
 }
 
-/** Containers in the same building that the person may cook from (plus their bag). */
+/** Containers a person can draw on in a building: what they carry, plus the building's storage they may open, one level of kits and boxes included. */
 export function kitchenSources(g: Game, p: Person, buildingId: string | null): Container[] {
-  const out: Container[] = [g.state.containers[p.bagId]!];
+  const out: Container[] = carriedContainers(g.state, p);
   for (const c of Object.values(g.state.containers)) {
-    if (c.id === p.bagId) continue;
-    const f = g.map.furnitureById[c.id];
+    if (c.inItem || c.kind === "bag" || c.kind === "hands") continue;
+    const f = g.map.furnitureById[c.at ?? c.id];
     if (!f || f.buildingId !== buildingId) continue;
-    if (mayAccessContainer(g, p, c)) out.push(c);
+    if (!mayAccessContainer(g, p, c)) continue;
+    out.push(c);
+    for (const it of c.items) {
+      const inside = g.state.containers[insideId(it.id)];
+      if (inside) out.push(inside);
+    }
   }
   return out;
+}
+
+/** Tool qualities a recipe needs that nothing in reach offers, as words ("a frying pan"). */
+export function missingTools(g: Game, p: Person, recipeId: string, buildingId: string | null): string[] {
+  const r = RECIPES[recipeId]!;
+  const srcs = kitchenSources(g, p, buildingId);
+  return (r.tools ?? []).filter((t) => !findTool(srcs, t.quality, t.level)).map((t) => QUALITIES[t.quality] ?? t.quality);
 }
 
 export function missingFor(g: Game, p: Person, recipeId: string, buildingId: string | null): string[] {
@@ -306,7 +494,7 @@ export function missingFor(g: Game, p: Person, recipeId: string, buildingId: str
     const have = srcs.reduce((a, c) => a + countItem(c, inp.item), 0);
     if (have < inp.qty) missing.push(`${inp.qty - have} ${itemName(inp.item, inp.qty - have)}`);
   }
-  return missing;
+  return missing.concat(missingTools(g, p, recipeId, buildingId));
 }
 
 function cook(g: Game, p: Person, furnId: string, recipeId: string): Result {
@@ -315,7 +503,9 @@ function cook(g: Game, p: Person, furnId: string, recipeId: string): Result {
   if (!f || !r) return { ok: false, text: "Unknown recipe or station." };
   const okStation = r.station === f.kind || (r.station === "counter" && (f.kind === "stove" || f.kind === "table"));
   if (!okStation) return { ok: false, text: `${r.name} needs a ${r.station.replace("_", " ")}.` };
+  if (r.station === "workbench") return { ok: false, text: `${r.name} is a job for a workbench, not a kitchen.` };
   if (!mayUseIn(g, p, f.buildingId)) return { ok: false, text: "This kitchen isn't yours." };
+  if ((r.station === "stove" || r.station === "coffee_maker") && !fixtureWorks(g.state, f.id)) return { ok: false, text: `The ${FIXTURES[f.kind]!.name} isn't working: ${g.state.fixtures[f.id]!.fault}.` };
   if (distToFurn(p, f) > REACH) return { ok: false, text: `Walk over to the ${f.label.toLowerCase()} first.` };
   const missing = missingFor(g, p, recipeId, f.buildingId);
   if (missing.length) return { ok: false, text: `Missing ${missing.join(", ")}.` };
@@ -323,6 +513,7 @@ function cook(g: Game, p: Person, furnId: string, recipeId: string): Result {
   if (roomFor(bag, r.output.item) < r.output.qty) return { ok: false, text: "Your hands are full — make room in your bag first." };
   // Commit: consume the ingredients now (oldest first, bag first).
   const srcs = kitchenSources(g, p, f.buildingId);
+  const tools = (r.tools ?? []).map((t) => findTool(srcs, t.quality, t.level)!.it.id);
   for (const inp of r.inputs) {
     let need = inp.qty;
     for (const c of srcs) {
@@ -333,7 +524,7 @@ function cook(g: Game, p: Person, furnId: string, recipeId: string): Result {
   }
   const lvl = skillLevel(p.skills.cooking);
   const minutes = Math.max(2, Math.round(r.minutes * clamp(1.25 - lvl * 0.06, 0.6, 1.25)));
-  startActivity(g, p, { kind: "cook", label: `Making ${r.name.toLowerCase()}`, furn: f.id, recipe: r.id, end: g.state.tick + minutes * TICKS_PER_MINUTE });
+  startActivity(g, p, { kind: "cook", label: `Making ${r.name.toLowerCase()}`, furn: f.id, recipe: r.id, tools, end: g.state.tick + minutes * TICKS_PER_MINUTE });
   return { ok: true, text: `Making ${r.name.toLowerCase()} (${minutes} min).` };
 }
 
@@ -345,10 +536,7 @@ export function basketTotal(g: Game, shopId: string, lines: Array<{ sku: string;
 }
 
 export function shelfStock(g: Game, shopId: string, sku: string): number {
-  const biz = g.state.businesses[shopId]!;
-  const def = SKUS[sku]!;
-  const c = g.state.containers[biz.shelves[sku]!]!;
-  return Math.floor(countItem(c, def.item) / def.units);
+  return shelfPacks(g.state, g.state.businesses[shopId]!, sku);
 }
 
 function buy(g: Game, p: Person, shopId: string, lines: Array<{ sku: string; qty: number }>): Result {
@@ -364,17 +552,30 @@ function buy(g: Game, p: Person, shopId: string, lines: Array<{ sku: string; qty
   const clean = lines.filter((l) => l.qty > 0);
   if (!clean.length) return { ok: false, text: "Your basket is empty." };
   const bag = s.containers[p.bagId]!;
+  const hands = s.containers[handsId(p.id)]!;
   let volume = 0;
+  let weight = 0;
+  let bagWeight = 0;
+  let bulky = 0;
   for (const l of clean) {
     const sku = SKUS[l.sku];
     if (!sku || biz.shelves[l.sku] === undefined) return { ok: false, text: "The shop doesn't sell that." };
     if (!Number.isInteger(l.qty) || l.qty > 20) return { ok: false, text: "Invalid quantity." };
     const st = shelfStock(g, shopId, l.sku);
     if (st < l.qty) return { ok: false, text: st === 0 ? `${sku.label} is sold out.` : `Only ${st} × ${sku.label} left on the shelf.` };
-    volume += (ITEMS[sku.item]!.volume ?? 0) * sku.units * l.qty;
+    const def = ITEMS[sku.item]!;
+    weight += def.weight * sku.units * l.qty;
+    if (def.bulky) bulky += l.qty;
+    else {
+      volume += def.volume * sku.units * l.qty;
+      bagWeight += def.weight * sku.units * l.qty;
+    }
   }
-  const free = bag.capacity - bag.stacks.reduce((a, st) => a + (ITEMS[st.item]?.volume ?? 0) * st.qty, 0);
+  const free = freeVolume(bag);
+  if (bulky > 1 || (bulky === 1 && (hands.items.length > 0 || hands.stacks.length > 0))) return { ok: false, text: "You can carry one bulky thing at a time, in your hands." };
   if (volume > free + 1e-9) return { ok: false, text: `That won't fit in your bag (${volume.toFixed(1)} L needed, ${free.toFixed(1)} L free).` };
+  if (bag.maxWeight !== undefined && containerWeight(bag, s.containers) + bagWeight > bag.maxWeight + 1e-9) return { ok: false, text: `That's too heavy for your bag (${bagWeight.toFixed(1)} kg more; it takes ${bag.maxWeight.toFixed(0)} kg).` };
+  if (tooHeavy(g, p, weight)) return { ok: false, text: "That's more than you can carry home in one trip." };
   const total = basketTotal(g, shopId, clean);
   if (!g.ledger.canPay(p.accountId, total)) return { ok: false, text: `Card declined — the total is ${formatMoney(total, s.currency)} and you have ${formatMoney(g.ledger.balance(p.accountId), s.currency)}.` };
   // Commit: money first (cannot fail now), then goods.
@@ -383,8 +584,22 @@ function buy(g: Game, p: Person, shopId: string, lines: Array<{ sku: string; qty
   if (!tx.ok) return { ok: false, text: tx.reason };
   for (const l of clean) {
     const sku = SKUS[l.sku]!;
-    const moved = moveItems(s.containers[biz.shelves[l.sku]!]!, bag, sku.item, sku.units * l.qty, false);
-    if (moved !== sku.units * l.qty) throw new Error("stock moved does not match validated stock");
+    const shelf = s.containers[biz.shelves[l.sku]!]!;
+    if (ITEMS[sku.item]!.durable) {
+      for (let i = 0; i < l.qty; i++) {
+        const it = shelf.items.find((x) => x.def === sku.item && x.damage < 4000);
+        const why = it ? moveInstance(s.containers, it.id, ITEMS[sku.item]!.bulky ? hands : bag) : "out of stock";
+        if (why || !it) throw new Error(`stock moved does not match validated stock: ${why}`);
+        it.ownerId = p.id;
+        it.origin = `shop:${biz.id}`;
+        it.since = s.tick;
+        const inside = s.containers[insideId(it.id)];
+        if (inside) inside.ownerId = p.id;
+      }
+    } else {
+      const moved = moveItems(shelf, bag, sku.item, sku.units * l.qty, false);
+      if (moved !== sku.units * l.qty) throw new Error("stock moved does not match validated stock");
+    }
     biz.totals[`sold:${l.sku}`] = (biz.totals[`sold:${l.sku}`] ?? 0) + l.qty;
   }
   biz.totals.revenue = (biz.totals.revenue ?? 0) + total;
@@ -486,6 +701,16 @@ export function tickActivity(g: Game, p: Person): void {
     // The overtime window may have been extended after the shift started.
     if (pos.overtimeUntil > (a.end ?? 0)) a.end = pos.overtimeUntil;
   }
+  if ((a.kind === "craft" || a.kind === "repair") && a.work !== undefined) {
+    // Work gets done at the pace the body allows; exhaustion stops it.
+    a.done = (a.done ?? 0) + clamp(bodyMods(p, t).work, 0.3, 1.1);
+    if (a.done >= a.work || p.needs.energy < 6) return finishActivity(g, p);
+    return;
+  }
+  if (a.kind === "study" && t % TICKS_PER_MINUTE === 0 && !studyMinute(g, p, a)) {
+    if (p.isPlayer) g.emit({ kind: "toast", text: "You've taken in what you can for now. Practice comes next.", tone: "info" });
+    return finishActivity(g, p);
+  }
   if (a.kind === "talk" && a.with && t % 30 === 0) {
     const other = g.state.people[a.with];
     if (!other || other.away || Math.hypot(other.pos.x - p.pos.x, other.pos.y - p.pos.y) > 3.2) return finishActivity(g, p);
@@ -550,6 +775,10 @@ export function finishActivity(g: Game, p: Person): void {
         addItems(bag, r.output.item, r.output.qty, `recipe:${r.id}`);
         if (practice(p, "cooking", r.minutes * 1.5, t) && p.isPlayer) g.emit({ kind: "levelup", text: `Your cooking improved to level ${skillLevel(p.skills.cooking)}.`, tone: "good" });
         p.counters.cooked = (p.counters.cooked ?? 0) + 1;
+        for (const id of a.tools ?? []) {
+          const tool = locate(g.state.containers, id);
+          if (tool && wearTool(tool.it) && p.isPlayer) g.emit({ kind: "toast", text: `Your ${ITEMS[tool.it.def]!.name} has finally given out.`, tone: "bad" });
+        }
         riskCooking(g, p, skillLevel(p.skills.cooking), r.inputs.some((i) => ["bread_slice", "ham_slice", "cheese_slice"].includes(i.item)), r.station === "stove");
         if (p.isPlayer) g.emit({ kind: "toast", text: `${cap(itemName(r.output.item))} is ready.`, tone: "good", data: { ready: r.output.item } });
       } else {
@@ -561,6 +790,12 @@ export function finishActivity(g: Game, p: Person): void {
     }
     case "work":
       closeShift(g, p, a);
+      break;
+    case "craft":
+      finishCraft(g, p, a);
+      break;
+    case "repair":
+      finishRepair(g, p, a, kitchenSources(g, p, buildingAt(g.map, p.pos.x, p.pos.y)?.id ?? null));
       break;
     case "talk":
       if (a.with) {

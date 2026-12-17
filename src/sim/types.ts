@@ -6,7 +6,7 @@ import type { Container } from "../items/inventory";
 import type { LedgerState } from "../economy/ledger";
 import type { Point } from "../world/nav";
 
-export const SAVE_SCHEMA = 2;
+export const SAVE_SCHEMA = 4;
 
 export type NeedKey = "hunger" | "thirst" | "energy" | "hygiene" | "bladder" | "fun" | "social";
 
@@ -119,7 +119,7 @@ export interface Traits {
   thrift: number;
 }
 
-export type SkillKey = "cooking" | "logistics" | "retail" | "social" | "fitness";
+export type SkillKey = "cooking" | "logistics" | "retail" | "social" | "fitness" | "repair" | "woodwork" | "sewing" | "electronics" | "firstaid";
 
 export interface Relationship {
   /** −100 … 100 */
@@ -141,7 +141,7 @@ export interface Memory {
 
 export type ActivityKind =
   | "sleep" | "eat" | "cook" | "shower" | "toilet" | "wash" | "drink_tap" | "watch_tv" | "read" | "computer"
-  | "sit" | "work" | "talk" | "wait" | "browse" | "away" | "restock";
+  | "sit" | "work" | "talk" | "wait" | "browse" | "away" | "restock" | "craft" | "repair" | "study";
 
 export interface Activity {
   kind: ActivityKind;
@@ -162,6 +162,15 @@ export interface Activity {
   progress?: number;
   /** For eating: how far gone the food was (0 fresh … 1 spoiled) when it was picked up. */
   stale?: number;
+  /** For jobs measured in work rather than clock time: ticks of work needed and done so far. */
+  work?: number;
+  done?: number;
+  /** What is being worked on: a possession's id, or a fixture's furniture id. */
+  target?: string;
+  /** Kind of job for repair activities, or the skill being studied. */
+  job?: string;
+  /** Ids of the tools in use (they wear when the job is done). */
+  tools?: string[];
   /** Exertion as a multiple of resting metabolism (sleep 0.95, desk 1.4, manual work 2.6, running 8). */
   met?: number;
 }
@@ -199,7 +208,16 @@ export interface Person {
   homeName: string;
   look: Appearance;
   traits: Traits;
+  /** Practice: experience from doing, in practice-minutes. */
   skills: Record<SkillKey, number>;
+  /** Theory: what has been read or taught, in the same units. Helps a little by itself and speeds practice. */
+  theory: Partial<Record<SkillKey, number>>;
+  /** Proficiencies: minutes of the specific technique practised; learned at the technique's threshold. */
+  profs: Record<string, number>;
+  /** Formal qualifications held (certificates, licences, diplomas). */
+  quals: string[];
+  /** Tick each skill was last practised, for slow fading when unused. */
+  skillUsed: Partial<Record<SkillKey, number>>;
   needs: Needs;
   body: Body;
   outfit: Outfit;
@@ -219,6 +237,8 @@ export interface Person {
   facing: number;
   moving: boolean;
   running: boolean;
+  /** 0–1: how far a path walker has got up to pace. Saved so a reload continues identically. */
+  gait?: number;
   path: Point[] | null;
   plan: Plan | null;
   activity: Activity | null;
@@ -321,6 +341,22 @@ export type Intent =
   | { type: "store"; id?: string; actor: string; container: string; item: string; qty: number }
   | { type: "eat"; id?: string; actor: string; container: string; item: string; /** Eat it even though it has spoiled. */ force?: boolean }
   | { type: "use_item"; id?: string; actor: string; container: string; item: string }
+  /** Moves one individual possession to a container ("bag" and "hands" name the actor's own). */
+  | { type: "move_item"; id?: string; actor: string; item: string; to: string }
+  /** Starts wearing a bag that is in reach; the old one comes off into the hands or the new bag. */
+  | { type: "wear_bag"; id?: string; actor: string; item: string }
+  | { type: "discard_item"; id?: string; actor: string; item: string }
+  /** Makes something at a bench or table from a recipe; resumes an unfinished job there. */
+  | { type: "craft"; id?: string; actor: string; furn: string; recipe: string }
+  | { type: "abandon_job"; id?: string; actor: string; furn: string }
+  /** Mends or sharpens a possession in reach. */
+  | { type: "repair_item"; id?: string; actor: string; item: string; job: "repair" | "sharpen" }
+  | { type: "disassemble"; id?: string; actor: string; item: string }
+  /** Tries to fix a broken household fixture oneself. */
+  | { type: "fix_fixture"; id?: string; actor: string; furn: string }
+  /** Asks the landlord, or pays a repair service, to fix it. */
+  | { type: "report_fixture"; id?: string; actor: string; furn: string }
+  | { type: "study"; id?: string; actor: string; furn: string; skill: SkillKey; until?: number }
   | { type: "dress"; id?: string; actor: string; furn: string; outfit: string }
   | { type: "cook"; id?: string; actor: string; furn: string; recipe: string }
   | { type: "buy"; id?: string; actor: string; shop: string; lines: Array<{ sku: string; qty: number }> }
@@ -373,6 +409,31 @@ export interface Decision {
   expires: number;
 }
 
+export interface Fixture {
+  /** Wear, 0 new … 4000 worn out. */
+  damage: number;
+  /** Tick it stopped working; 0 while it works. */
+  broken: number;
+  /** What failed, in a few words, once it is broken. */
+  fault?: string;
+  /** Tick a booked repair is due, and who is paying for it. */
+  due?: number;
+  by?: "landlord" | "service";
+  /** Ticks of do-it-yourself repair work already put in. */
+  work?: number;
+  /** Times it has been repaired. */
+  repairs: number;
+}
+
+export interface BenchJob {
+  recipe: string;
+  by: string;
+  /** Work ticks needed and done. */
+  work: number;
+  done: number;
+  started: number;
+}
+
 /** Money owed after a charge that could not be paid in full. Collected monthly. */
 export interface Debt {
   id: string;
@@ -418,6 +479,12 @@ export interface GameState {
   facts: HistoryFact[];
   decisions: Decision[];
   debts: Debt[];
+  /** Appliances and plumbing that can wear out and break: furniture id → state. */
+  fixtures: Record<string, Fixture>;
+  /** Unfinished bench jobs, by the furniture they sit on. */
+  jobs: Record<string, BenchJob>;
+  /** One-time provisioning already done (household kit, a person's bag): key → 1. */
+  provisioned: Record<string, number>;
   skip: SkipTarget | null;
   /** Ticks per real-time step multiplier chosen by the player (0 = paused). */
   speed: number;

@@ -7,7 +7,9 @@
 
 import { TICKS_PER_HOUR, TICKS_PER_MINUTE, dateTimeOf, tickAt } from "../core/time";
 import { ITEMS, RECIPES, SKUS } from "../items/defs";
-import { countItem, isSpoiled } from "../items/inventory";
+import { countItem, isSpoiled, toolLevel } from "../items/inventory";
+import { shelfPacks } from "./possessions";
+import { fixtureWorks } from "./craft";
 import { buildingAt, type Furniture } from "../world/map";
 import type { Game } from "./game";
 import { meters, KCAL_FULL } from "./people";
@@ -41,7 +43,8 @@ function plan(label: string, reason: string, steps: Step[]): Plan {
 
 function homeFurn(g: Game, p: Person, kind: Furniture["kind"]): Furniture | undefined {
   if (!p.homeId) return undefined;
-  return g.map.furniture.find((f) => f.buildingId === p.homeId && f.kind === kind);
+  // A broken appliance is no use: people route around it (cold food, no shower, something other than television).
+  return g.map.furniture.find((f) => f.buildingId === p.homeId && f.kind === kind && fixtureWorks(g.state, f.id));
 }
 
 function inBuilding(g: Game, p: Person): string | null {
@@ -207,7 +210,7 @@ export function think(g: Game, p: Person): void {
   }
   // Put groceries away if carrying them.
   const bag = s.containers[p.bagId]!;
-  if (home && here === home && bag.stacks.some((st) => ["food", "ingredient", "drink"].includes(ITEMS[st.item]?.category ?? "") && ITEMS[st.item]?.category !== "meal")) {
+  if (home && here === home && (bag.stacks.some((st) => ["food", "ingredient", "drink", "medicine"].includes(ITEMS[st.item]?.category ?? "")) || bag.items.some((it) => ["kitchenware", "tool"].includes(ITEMS[it.def]?.category ?? "")))) {
     opts.push({ score: 50, label: "Put groceries away", make: () => plan("Putting groceries away", "Carrying shopping", [doI({ type: "putaway", actor: p.id })]) });
   }
 
@@ -266,8 +269,9 @@ function planCook(g: Game, p: Person): Plan | null {
   if (!stove || !counter) return null;
   const ranked = Object.values(RECIPES).filter((r) => r.output.item.startsWith("meal_")).sort((a, b) => ITEMS[b.output.item]!.kcal! - ITEMS[a.output.item]!.kcal!);
   for (const r of ranked) {
-    if (missingFor(g, p, r.id, p.homeId).length) continue;
+    if (r.station === "workbench" || missingFor(g, p, r.id, p.homeId).length) continue;
     const station = r.station === "stove" ? stove : counter;
+    if (!fixtureWorks(g.state, station.id)) continue;
     const table = g.map.furniture.find((f) => f.buildingId === p.homeId && f.kind === "table");
     const steps: Step[] = [go(station, g, p), doI({ type: "cook", actor: p.id, furn: station.id, recipe: r.id })];
     if (table) steps.push(go(table, g, p));
@@ -292,6 +296,15 @@ export function shoppingList(g: Game, p: Person): Array<{ sku: string; qty: numb
   if (p.traits.thrift < 0.2) wants.push(["frozen_pizza", "frozen_pizza", 1]);
   const lines: Array<{ sku: string; qty: number }> = [];
   for (const [sku, item, min] of wants) if (have(item) < min) lines.push({ sku, qty: 1 });
+  // Things that run out or wear out at home: plasters, painkillers, a pan that has given up.
+  const atHome = Object.values(s.containers).filter((c) => c.ownerId === hh.id);
+  const stocked = (item: string) => atHome.reduce((a, c) => a + countItem(c, item, true), 0);
+  const working = (quality: string) => atHome.some((c) => c.items.some((it) => toolLevel(it, quality) > 0));
+  if (stocked("bandage") < 3) lines.push({ sku: "bandage_box", qty: 1 });
+  if (stocked("ibuprofen") < 3) lines.push({ sku: "ibuprofen_24", qty: 1 });
+  if (!working("pan")) lines.push({ sku: "frying_pan", qty: 1 });
+  if (!working("pot")) lines.push({ sku: "saucepan", qty: 1 });
+  if (!working("cut")) lines.push({ sku: "kitchen_knife", qty: 1 });
   // Stay within the budget a thrifty person allows.
   const biz = s.businesses["biz.market"]!;
   const budget = g.ledger.balance(p.accountId) * (0.25 - p.traits.thrift * 0.08);
@@ -299,9 +312,7 @@ export function shoppingList(g: Game, p: Person): Array<{ sku: string; qty: numb
   return lines.filter((l) => {
     const price = biz.prices[l.sku] ?? 0;
     if (total + price > budget) return false;
-    const def = SKUS[l.sku]!;
-    const shelf = s.containers[biz.shelves[l.sku]!]!;
-    if (countItem(shelf, def.item) < def.units) return false;
+    if (biz.shelves[l.sku] === undefined || shelfPacks(s, biz, l.sku) < 1) return false;
     total += price;
     return true;
   });

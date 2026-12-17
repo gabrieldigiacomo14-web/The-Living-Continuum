@@ -7,6 +7,9 @@
 
 import { hashString, subRng } from "../core/rng";
 import { ageOn, dateTimeOf } from "../core/time";
+import { generateMap } from "../world/map";
+import { ensureProvisions } from "./possessions";
+import { ensureFixtures } from "./craft";
 import { newBody, OUTFITS } from "./body";
 import { Game } from "./game";
 import { SAVE_SCHEMA, type GameState } from "./types";
@@ -121,6 +124,29 @@ export function migrate(raw: unknown): GameState {
     }
     s.debts ??= [];
     s.schema = 2;
+  }
+  if (s.schema < 3) {
+    // 3: individual possessions, freezer compartments, kitchen drawers, medicine cabinets, hands and worn bags.
+    // The map is regenerated from the seed, so the same furniture gets the same containers as in a new world.
+    ensureProvisions(s, generateMap(s.seed));
+    s.schema = 3;
+  }
+  if (s.schema < 4) {
+    // 4: theory, proficiencies, qualifications, appliance wear and unfinished bench jobs.
+    const day = dateTimeOf(s.tick).day;
+    for (const p of Object.values(s.people)) {
+      p.theory ??= {};
+      p.profs ??= {};
+      p.skillUsed ??= {};
+      p.quals ??= ageOn(p.birth, day) >= 19 ? ["high_school"] : [];
+      for (const k of ["repair", "woodwork", "sewing", "electronics", "firstaid"] as const) p.skills[k] ??= 0;
+    }
+    if (s.people["p.elder"] && !s.people["p.elder"].skills.woodwork) {
+      s.people["p.elder"].skills.woodwork = 9800;
+      s.people["p.elder"].skills.repair = 4400;
+    }
+    ensureFixtures(s, generateMap(s.seed));
+    s.schema = 4;
   }
   return s;
 }

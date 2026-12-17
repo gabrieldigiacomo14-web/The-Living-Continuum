@@ -6,6 +6,8 @@ import { Rng } from "../core/rng";
 import { MOTION_DT, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE, TICKS_PER_REAL_SECOND, dateTimeOf, nextBirthdayDay, ageOn, tickAt } from "../core/time";
 import { Ledger } from "../economy/ledger";
 import { ageContainer } from "../items/inventory";
+import { encumbrance } from "./possessions";
+import { fixturesDue } from "./craft";
 import { Solids } from "../world/collision";
 import { generateMap, buildingAt, type WorldMap, type Furniture } from "../world/map";
 import { AGENT_RADIUS, NavGrid, type Point } from "../world/nav";
@@ -21,6 +23,12 @@ import { coarseDay } from "./coarse";
 
 export const WALK_SPEED = 1.35;
 export const RUN_SPEED = 3.1;
+/** Seconds of motion to get most of the way to walking speed, and to stop, under direct control. */
+const ACCEL_TAU = 0.11;
+const STOP_TAU = 0.06;
+const GLIDE_MIN = 0.06;
+/** Seconds a path walker takes to reach full pace. */
+const GAIT_RAMP = 0.3;
 /** Fine ticks allowed per real frame while skipping (time budget also applies). */
 const SKIP_TICK_CAP = 40000;
 
@@ -129,7 +137,7 @@ export class Game {
         }
       }
     } else if (s.speed > 0) {
-      this.acc += Math.min(realSeconds, 0.25) * TICKS_PER_REAL_SECOND * s.speed;
+      this.acc += Math.min(realSeconds, 0.25) * TICKS_PER_REAL_SECOND * this.effectiveSpeed();
       const n = Math.floor(this.acc);
       this.acc -= n;
       for (let i = 0; i < n; i++) {
@@ -229,13 +237,15 @@ export class Game {
     }
     if (t % TICKS_PER_MINUTE === 0) {
       if (t % (TICKS_PER_MINUTE * 10) === 0) {
-        for (const c of Object.values(s.containers)) ageContainer(c, TICKS_PER_MINUTE * 10);
+        // A refrigerator that has stopped working keeps nothing cold.
+        for (const c of Object.values(s.containers)) ageContainer(c, TICKS_PER_MINUTE * 10, c.rotRate < 1 && s.fixtures[c.at ?? c.id]?.broken ? 1 : c.rotRate);
       }
       this.minuteChecks();
     }
     if (t % TICKS_PER_HOUR === 0) {
       runEconomyHour(this);
       healthHour(this);
+      fixturesDue(this);
     }
   }
 
@@ -308,37 +318,37 @@ export class Game {
     return p.householdId;
   }
 
+  /** The player's velocity under direct control, in metres per second of motion. Transient: zero after a load. */
+  private vel = { x: 0, y: 0 };
+
+  /** True while the player steers by hand, or is still coming to a stop from it. */
+  get steering(): boolean {
+    return this.input.x !== 0 || this.input.y !== 0 || Math.hypot(this.vel.x, this.vel.y) > GLIDE_MIN;
+  }
+
+  /**
+   * The speed the clock actually runs at. Steering by hand always happens at
+   * 1×, whatever speed is selected, so that fast-forward never makes walking
+   * uncontrollable; the selected speed resumes when the stick is released.
+   */
+  effectiveSpeed(): number {
+    const sp = this.state.speed;
+    return sp > 1 && this.steering ? 1 : sp;
+  }
+
   movePerson(p: Person): void {
-    if (p.isPlayer && (this.input.x !== 0 || this.input.y !== 0)) {
-      // Direct control cancels automatic movement and interruptible activities.
-      if (p.plan || p.path) {
-        p.plan = null;
-        p.path = null;
+    if (p.isPlayer) {
+      const held = this.input.x !== 0 || this.input.y !== 0;
+      const gliding = !p.path && !p.plan && !p.activity && Math.hypot(this.vel.x, this.vel.y) > GLIDE_MIN;
+      if (held || gliding) {
+        this.steer(p, held);
+        return;
       }
-      if (p.activity) stopActivity(this, p, null);
-      let { x, y } = this.input;
-      const len = Math.hypot(x, y);
-      if (len > 1) {
-        x /= len;
-        y /= len;
-      }
-      const mods = bodyMods(p, this.state.tick);
-      const run = this.input.run && mods.canRun;
-      const sp = (run ? RUN_SPEED : WALK_SPEED) * mods.move * Math.min(1, len < 0.15 ? 0 : len) * MOTION_DT;
-      if (sp > 0) {
-        this.solids.move(p.pos, x * sp / Math.max(len, 1e-6) * Math.min(1, len), y * sp / Math.max(len, 1e-6) * Math.min(1, len), AGENT_RADIUS, this.keyFor(p));
-        p.facing = Math.atan2(y, x);
-        p.moving = true;
-        p.running = run;
-        if (this.state.tick % 15 === 0) {
-          const door = this.solids.lockedDoorNear(p.pos.x, p.pos.y, AGENT_RADIUS, this.keyFor(p));
-          if (door && this.state.tick % 90 === 0) this.emit({ kind: "toast", text: "The door is locked.", tone: "info" });
-        }
-      } else p.moving = false;
-      return;
+      this.vel.x = this.vel.y = 0;
     }
     if (!p.path || p.path.length === 0) {
       p.moving = false;
+      if (p.gait) p.gait = 0;
       return;
     }
     const target = p.path[0]!;
@@ -346,8 +356,12 @@ export class Game {
     const dy = target.y - p.pos.y;
     const d = Math.hypot(dx, dy);
     const pm = bodyMods(p, this.state.tick);
-    if (p.running && !pm.canRun) p.running = false;
-    const sp = (p.running ? RUN_SPEED : WALK_SPEED) * pm.move * MOTION_DT;
+    const load = encumbrance(this.state, p);
+    if (p.running && !(pm.canRun && load.canRun)) p.running = false;
+    // A walker takes a moment to get going and slows for the last half-step.
+    p.gait = Math.min(1, (p.gait ?? 0) + MOTION_DT / GAIT_RAMP);
+    const ease = p.path.length === 1 ? Math.max(0.4, Math.min(1, d / 0.45)) : 1;
+    const sp = (p.running ? RUN_SPEED : WALK_SPEED) * pm.move * load.move * (0.35 + 0.65 * p.gait) * ease * MOTION_DT;
     if (d <= sp) {
       p.pos.x = target.x;
       p.pos.y = target.y;
@@ -355,6 +369,7 @@ export class Game {
       if (p.path.length === 0) {
         p.path = null;
         p.moving = false;
+        p.gait = 0;
       }
       return;
     }
@@ -378,6 +393,71 @@ export class Game {
         if (!p.path) this.failPlan(p, "couldn't find a way through");
       }
     } else p.counters.stuck = 0;
+  }
+
+  /** One tick of direct control: velocity eases toward what the stick asks for and slides along walls. */
+  private steer(p: Person, held: boolean): void {
+    if (held) {
+      // Direct control cancels automatic movement and interruptible activities.
+      if (p.plan || p.path) {
+        p.plan = null;
+        p.path = null;
+      }
+      if (p.activity) stopActivity(this, p, null);
+    }
+    const len = Math.hypot(this.input.x, this.input.y);
+    const ux = len > 0 ? this.input.x / len : 0;
+    const uy = len > 0 ? this.input.y / len : 0;
+    const mag = len < 0.15 ? 0 : Math.min(1, len);
+    const mods = bodyMods(p, this.state.tick);
+    const load = encumbrance(this.state, p);
+    const run = held && this.input.run && mods.canRun && load.canRun;
+    const top = (run ? RUN_SPEED : WALK_SPEED) * mods.move * load.move * mag;
+    let tx = ux * top;
+    let ty = uy * top;
+    if (top > 0) [tx, ty] = this.doorAssist(p, tx, ty, top);
+    const k = 1 - Math.exp(-MOTION_DT / (top > 0 ? ACCEL_TAU : STOP_TAU));
+    this.vel.x += (tx - this.vel.x) * k;
+    this.vel.y += (ty - this.vel.y) * k;
+    const before = { x: p.pos.x, y: p.pos.y };
+    this.solids.move(p.pos, this.vel.x * MOTION_DT, this.vel.y * MOTION_DT, AGENT_RADIUS, this.keyFor(p));
+    // What a wall took away is gone, so nobody bounces or keeps pressing into it.
+    this.vel.x = (p.pos.x - before.x) / MOTION_DT;
+    this.vel.y = (p.pos.y - before.y) / MOTION_DT;
+    const sp = Math.hypot(this.vel.x, this.vel.y);
+    if (!held && sp <= GLIDE_MIN) this.vel.x = this.vel.y = 0;
+    if (top > 0) p.facing = Math.atan2(uy, ux);
+    p.moving = sp > 0.12;
+    p.running = run && sp > WALK_SPEED;
+    if (held && this.state.tick % 90 === 0 && sp < top * 0.3) {
+      if (this.solids.lockedDoorNear(p.pos.x, p.pos.y, AGENT_RADIUS, this.keyFor(p))) this.emit({ kind: "toast", text: "The door is locked.", tone: "info" });
+    }
+  }
+
+  /**
+   * Heading through a doorway a little off-centre, a person steps sideways
+   * without thinking. This adds that sidestep so the door frame does not
+   * catch the player; it never pulls anyone through a door they did not aim at.
+   */
+  private doorAssist(p: Person, tx: number, ty: number, top: number): [number, number] {
+    const key = this.keyFor(p);
+    for (const d of this.map.doors) {
+      if (d.privateTo !== undefined && d.privateTo !== key) continue;
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      const along = d.horizontal ? p.pos.y - cy : p.pos.x - cx;
+      const across = d.horizontal ? cx - p.pos.x : cy - p.pos.y;
+      const half = (d.horizontal ? d.w : d.h) / 2;
+      if (Math.abs(along) > 0.9 || Math.abs(across) > half + 0.55) continue;
+      const through = d.horizontal ? ty : tx;
+      if (Math.abs(through) < top * 0.6) continue; // not really aiming through it
+      if (along * through > 0 && Math.abs(along) > 0.25) continue; // already past, walking away
+      const slack = Math.max(0, half - AGENT_RADIUS - 0.05);
+      if (Math.abs(across) <= slack) continue; // lined up well enough
+      const nudge = Math.sign(across) * Math.min(top * 0.75, (Math.abs(across) - slack) * 6);
+      return d.horizontal ? [tx + nudge, ty] : [tx, ty + nudge];
+    }
+    return [tx, ty];
   }
 
   /** Starts walking to a point. Returns false if unreachable. */

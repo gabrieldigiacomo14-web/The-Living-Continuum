@@ -2,6 +2,44 @@
 
 Updated 2026-12-16 · branch `claude/eager-fermi-lqnq29`
 
+## Checkpoint 5: walking that stays controllable
+
+- **Steering by hand runs the clock at 1×**, whatever speed is selected. The selected speed is kept and resumes when you let go (D036). Before this, a held stick at 30× crossed the map in a second.
+- **Easing.** Direct control accelerates and stops over a fraction of a second; a light push walks slowly in proportion. People walking a path ease in and slow for the last half-step.
+- **Doorways.** Heading through a door off-centre adds a sidestep toward the opening instead of stopping at the frame.
+
+## Checkpoint 4: skills, making, mending and appliances
+
+- **Skills** now separate practice, theory and techniques (D032). The home bookshelf has three books to study. The Life tab shows theory where it is ahead of practice and the techniques learned or in progress.
+- **Making things** at the dining table (slower than a workbench): cutting board, coasters, birdhouse, step stool, tote bag. Jobs need tools and materials, are measured in work, can be left and resumed, can fail, and have a quality (D033).
+- **Mending**: sharpen knives and saws, sew bags, glue wood, tape plastic. Take a made thing apart for some of its materials. Open any possession to see its condition, origin, worth and what mending needs.
+- **Appliances** wear and break about once a year per home (D034). A tenant reports it and the landlord repairs it; an owner pays a repair firm; anyone can try it themselves. NPC households do the same.
+- **Saves**: schema 4; schema 3 saves load and continue.
+
+**Honest limit:** wood, fixings, tools and parts are defined with shop prices, but no shop on the map sells them yet. Until the hardware store is built, the only tools in the game are the ones households already own (the retired carpenter has a full toolbox; the player has kitchen tools). The player can study, sharpen and mend with what is at home, and can see what each job needs, but cannot yet buy materials to make furniture.
+
+## Checkpoint 3: possessions and containers
+
+- **Two kinds of things** (D026): fungible stacks (food, nails) and individual possessions (a pan, a bag) with an owner, an origin, wear and workmanship.
+- **Containers** (D027): pockets, a worn bag, hands, fridge, freezer compartment, cupboard, kitchen drawers, medicine cabinet, shop shelves, and containers inside containers (a toolbox, a first-aid kit). Each has a volume limit; bags and hands also have weight limits. Carrying too much slows you and stops you running.
+- **Tools** (D028): recipes need tool qualities (a pan, a pot, a knife). The best tool in reach is used and wears a little each time.
+- **Shops** sell individual possessions as well as packs; the market now stocks cookware, bandages and painkillers and reorders what it sells.
+- **Screens**: storage sheets with compartments, a "what you carry" list with weights, and one button to put everything away where it belongs.
+- **Saves**: schema 3.
+
+### Evidence for checkpoints 3 to 5
+
+| Check | Command | Result | Scope |
+|---|---|---|---|
+| Typecheck | `npm run typecheck` | pass | static |
+| Unit tests | `npm test` | 82/82 (20 engine, 16 body and health, 20 possessions, 18 skills and making, 7 movement, 1 smoke run) | Node |
+| Build | `node tools/build.mjs` | bundle 316 KiB, world 657 KiB (6.8% of the size budget). Up 30% on checkpoint 2, from the item, crafting and screen code; the baseline was updated | Node + Yumina toolchain |
+| Playthrough, phone 390×844, touch | `node tests/browser/yumina-e2e.mjs --viewport mobile` | 25/25 | real self-hosted Yumina, headless Chromium |
+| Playthrough, landscape 844×390, touch | `… --viewport landscape` | 25/25 | same |
+| Playthrough, desktop 1280×800 | `… --viewport desktop` | 25/25 | same |
+
+Not run for these checkpoints: WebKit, a physical phone, yumina.io, any AI call.
+
 ## Checkpoint 2: a body, health and weather
 
 Built on the first neighbourhood below, without replacing any of it.
@@ -113,8 +151,9 @@ The same 18 steps ran at checkpoint 1 and again at checkpoint 2 (table above):
 - **Economy:** rent and pensions are paid from or to the external account; wages are paid from business accounts that earn from outside customers. Prices use one US price level; the other countries in `money.ts` are defined but not playable.
 - **Depth not yet built:**
   - a clinic and pharmacy on the map, so conditions can be treated in play;
-  - individual items with condition, nested containers, tool quality and wear;
-  - more than one shop and workplace;
+  - a hardware store, so tools and materials can be bought;
+  - more than one shop and workplace; job search, applications and quitting;
+  - landlords, suppliers and repair firms as parties with their own books (today they are named accounts at the edge of the map);
   - transport beyond the map;
   - aging, death and succession;
   - procedural history beyond the 14 seeded facts.
@@ -122,11 +161,12 @@ The same 18 steps ran at checkpoint 1 and again at checkpoint 2 (table above):
 
 ## Next tasks (in order)
 
-1. Items and containers: individual possessions with condition and ownership beside fungible stacks; weight and volume limits; fridge and freezer; tools with qualities.
-2. Skills and proficiencies, generalised activities with resume, recipes with tools and alternatives, repair and maintenance.
-3. Movement and interaction polish: control independent of simulation speed, acceleration, doors.
-4. Neighbourhood expansion: clinic, pharmacy, café, hardware store with workshop, library, more homes and people; job search, applications, quitting, calling in sick.
-5. NPC initiative, named counterparties in place of the external account, AI dialogue and free-form actions with contract tests, visuals, the WebKit playthrough, aging and histories.
+1. Neighbourhood expansion: clinic, pharmacy, café, hardware store with a workshop, library, two more homes and seven more people; job board, applications, interviews, quitting, calling in sick.
+2. NPC initiative: neighbours who start conversations, invite, ask favours; fewer wasted NPC plans (arriving before the till is staffed, early for a shift).
+3. Economic provenance: landlords, suppliers and the repair firm as modelled parties.
+4. AI dialogue and free-form actions with contract tests and fallbacks.
+5. Visuals (animation, weather, lighting), the WebKit playthrough, performance tooling.
+6. Aging, death, succession and deeper histories.
 
 Needs the owner: a real iPhone and yumina.io test of `dist/living-continuum.world.json`; the licence decision (deferred by the owner).
 

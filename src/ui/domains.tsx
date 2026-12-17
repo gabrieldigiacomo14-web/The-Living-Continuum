@@ -7,15 +7,17 @@ import { CONDITIONS, MEDS, bodyMods, conditionLabel, felt, stageOf } from "../si
 import { formatTemp } from "../world/weather";
 import { formatMoney } from "../economy/money";
 import { ITEMS, itemName } from "../items/defs";
-import { totalKcal } from "../items/inventory";
+import { totalKcal, usedVolume } from "../items/inventory";
+import { carrierOf, carryLimits, encumbrance, handsId, possessionsValue, wornId } from "../sim/possessions";
 import type { Game } from "../sim/game";
-import { NEED_LABELS, SKILL_LABELS, fullName, meters, mood, moodWord, skillLevel, skillProgress } from "../sim/people";
+import { NEED_LABELS, PROFS, SKILL_LABELS, fullName, hasProf, meters, mood, moodWord, skillLevel, skillProgress, theoryLevel } from "../sim/people";
 import type { NeedKey, Person, SkillKey } from "../sim/types";
 import { daysText, fmtTime, shiftText, cap } from "../sim/actions";
+import { FIXTURES } from "../sim/craft";
 import { buildingAt } from "../world/map";
 import { roleOf } from "./dialogue";
 import { Meter, Portrait, Sheet } from "./parts";
-import { groupStacks, type Domain, type Ui } from "./sheets";
+import { PossessionRow, groupStacks, type Domain, type Ui } from "./sheets";
 import { C } from "./theme";
 
 export const DOMAINS: Array<{ id: Domain; label: string; color: string; icon: string }> = [
@@ -107,14 +109,31 @@ function LifeTab({ ui }: { ui: Ui }) {
       ) : null}
       <div className="card">
         <h3>Skills</h3>
-        {(Object.keys(SKILL_LABELS) as SkillKey[]).map((k) => (
+        {(Object.keys(SKILL_LABELS) as SkillKey[]).filter((k) => (p.skills[k] ?? 0) > 0 || (p.theory[k] ?? 0) > 0).map((k) => (
           <div key={k} style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 0" }}>
-            <div style={{ width: 74, fontSize: 13.5, fontWeight: 600 }}>{SKILL_LABELS[k]}</div>
+            <div style={{ width: 86, fontSize: 13.5, fontWeight: 600 }}>{SKILL_LABELS[k]}</div>
             <div style={{ fontSize: 13, width: 40 }}>Lv {skillLevel(p.skills[k])}</div>
             <div style={{ flex: 1 }}><Meter value={skillProgress(p.skills[k]) * 100} color={C.learning} /></div>
+            {theoryLevel(p, k) > skillLevel(p.skills[k]) ? <span className="tag" title="What you know from books, ahead of what your hands can do">theory {theoryLevel(p, k)}</span> : null}
           </div>
         ))}
+        {(() => {
+          const never = (Object.keys(SKILL_LABELS) as SkillKey[]).filter((k) => !((p.skills[k] ?? 0) > 0 || (p.theory[k] ?? 0) > 0)).map((k) => SKILL_LABELS[k].toLowerCase());
+          return never.length ? <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>Never tried: {never.join(", ")}.</div> : null;
+        })()}
       </div>
+      {Object.keys(p.profs).length ? (
+        <div className="card">
+          <h3>Techniques</h3>
+          <div className="muted" style={{ fontSize: 12.5, marginBottom: 4 }}>Learned only by doing. Once you have one, the work it belongs to is quicker and surer.</div>
+          {Object.entries(p.profs).filter(([id]) => PROFS[id]).map(([id, min]) => (
+            <div key={id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "5px 0" }}>
+              <div style={{ width: 150, fontSize: 13.5, fontWeight: 600 }}>{PROFS[id]!.name}</div>
+              {hasProf(p, id) ? <span className="tag good">learned</span> : <div style={{ flex: 1 }}><Meter value={(100 * min) / PROFS[id]!.minutes} color={C.learning} /></div>}
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="card">
         <h3>Recent memories</h3>
         {p.memories.length === 0 ? <div className="muted">Nothing memorable yet.</div> : null}
@@ -293,7 +312,12 @@ function AssetsTab({ ui }: { ui: Ui }) {
   const hh = g.state.households[p.householdId]!;
   const bag = g.state.containers[p.bagId]!;
   const tx = g.ledger.recentFor(p.accountId, 14);
-  const food = hh.storage.map((id) => g.state.containers[id]!).filter(Boolean);
+  const hands = g.state.containers[handsId(p.id)]!;
+  const carrier = carrierOf(g.state, p);
+  const load = encumbrance(g.state, p);
+  const lim = carryLimits(p);
+  const homeStore = Object.values(g.state.containers).filter((c) => c.ownerId === hh.id && !c.inItem && g.map.furnitureById[c.at ?? c.id]);
+  const worth = possessionsValue(g.state, [...homeStore, bag, hands, g.state.containers[wornId(p.id)]!]);
   return (
     <>
       <div className="grid2" style={{ marginBottom: 10 }}>
@@ -315,19 +339,49 @@ function AssetsTab({ ui }: { ui: Ui }) {
       </div>
       <div className="card">
         <h3>Carrying</h3>
-        {bag.stacks.length === 0 ? <div className="muted">Your bag is empty.</div> : null}
+        <div className="t2" style={{ marginBottom: 6 }}>
+          {carrier ? cap(ITEMS[carrier.def]!.name) : "Pockets only"} · {usedVolume(bag).toFixed(1)} of {bag.capacity} L · {load.kg.toFixed(1)} kg
+          {load.over ? <span className="tag bad" style={{ marginLeft: 6 }}>heavy: slower, no running</span> : <span className="muted"> (comfortable up to {lim.comfortable.toFixed(0)} kg)</span>}
+        </div>
+        {bag.stacks.length === 0 && bag.items.length === 0 && hands.items.length === 0 ? <div className="muted">You're carrying nothing.</div> : null}
         {groupStacks(bag).map((s) => (
           <div className="row" key={s.item + s.spoiled}>
             <div className="emoji">{ITEMS[s.item]!.icon}</div>
             <div className="grow"><div className="t1">{s.qty} × {cap(itemName(s.item, s.qty))}</div>{s.spoiled ? <span className="tag bad">spoiled</span> : null}</div>
             {ITEMS[s.item]!.edible && !s.spoiled ? <button className="btn small" onClick={() => { const r = ui.act({ type: "eat", actor: p.id, container: bag.id, item: s.item }); if (r.ok) ui.open(null); }}>{ITEMS[s.item]!.category === "drink" ? "Drink" : "Eat"}</button> : null}
+            {ITEMS[s.item]!.med ? <button className="btn small" onClick={() => ui.act({ type: "use_item", actor: p.id, container: bag.id, item: s.item })}>{ITEMS[s.item]!.med!.care ? "Apply" : "Take one"}</button> : null}
+            {s.spoiled ? <button className="btn small" onClick={() => ui.act({ type: "discard", actor: p.id, container: bag.id, item: s.item })}>Throw out</button> : null}
           </div>
         ))}
+        {hands.items.map((it) => <PossessionRow key={it.id} ui={ui} it={it} here={hands} target={bag} />)}
+        {bag.items.map((it) => <PossessionRow key={it.id} ui={ui} it={it} here={bag} />)}
+        {carrier ? <PossessionRow ui={ui} it={carrier} here={g.state.containers[wornId(p.id)]!} /> : null}
       </div>
       <div className="card">
         <h3>{g.map.buildings.find((b) => b.id === p.homeId)?.name ?? "Home"}</h3>
-        {food.map((c) => <div className="row" key={c.id}><div className="grow"><div className="t1">{c.label}</div><div className="t2">{c.stacks.reduce((a, s) => a + s.qty, 0)} items · {Math.round(totalKcal(c))} kcal of food</div></div></div>)}
-        <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>Rented since {formatDate(dateTimeOf(hh.movedIn))}.</div>
+        {homeStore.map((c) => (
+          <div className="row" key={c.id}>
+            <div className="grow">
+              <div className="t1">{c.label}</div>
+              <div className="t2">{c.kind === "drawer" || c.kind === "cabinet" ? `${c.items.length + c.stacks.reduce((a, s) => a + s.qty, 0)} things` : `${c.stacks.reduce((a, s) => a + s.qty, 0)} items · ${Math.round(totalKcal(c))} kcal of food`}{c.items.length ? ` · ${c.items.slice(0, 4).map((it) => ITEMS[it.def]!.name).join(", ")}${c.items.length > 4 ? "…" : ""}` : ""}</div>
+            </div>
+          </div>
+        ))}
+        {g.map.furniture.filter((f) => f.buildingId === p.homeId && g.state.fixtures[f.id]).map((f) => {
+          const fx = g.state.fixtures[f.id]!;
+          const wear = fx.damage / 4000;
+          return (
+            <div className="row" key={f.id}>
+              <div className="grow">
+                <div className="t1">{cap(FIXTURES[f.kind]!.name)}</div>
+                <div className="t2">{fx.broken ? `${cap(fx.fault ?? "not working")}${fx.due ? " · repair booked" : ""}` : wear < 0.25 ? "In good order" : wear < 0.5 ? "Showing its age" : "Old and likely to give trouble"}{fx.repairs ? ` · repaired ${fx.repairs === 1 ? "once" : `${fx.repairs} times`}` : ""}</div>
+              </div>
+              {fx.broken ? <button className="btn small" onClick={() => ui.open({ kind: "fixture", furn: f.id })}>Sort it out</button> : <span className="tag good">working</span>}
+            </div>
+          );
+        })}
+        <div className="row"><div className="grow"><div className="t1">What you own is worth about</div><div className="t2">Second-hand value of your things, at home and on you</div></div><b style={{ color: C.assetsInk }}>{formatMoney(worth, cur)}</b></div>
+        <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>{hh.rent ? "Rented" : "Owned"} since {hh.movedIn}.</div>
       </div>
     </>
   );

@@ -78,7 +78,8 @@ function shopFor(g: Game, p: Person, hourTick: number): number {
   for (const st of [...bag.stacks]) {
     const def = ITEMS[st.item];
     if (!def || (def.category !== "food" && def.category !== "ingredient" && def.category !== "drink")) continue;
-    const order = [...dest].sort((a, b) => (def.chilled ? a.rotRate - b.rotRate : b.rotRate - a.rotRate));
+    const kinds = def.frozen ? ["freezer", "fridge"] : def.chilled ? ["fridge"] : ["cupboard", "fridge"];
+    const order = kinds.flatMap((k) => dest.filter((c) => c.kind === k));
     for (const c of order) if (moveItems(bag, c, st.item, st.qty, true) >= st.qty) break;
   }
   if (spent > 0) remember(p, hourTick, `Did the weekly shop at ${biz.name} (${formatMoney(spent, s.currency)}).`, 0, biz.id);

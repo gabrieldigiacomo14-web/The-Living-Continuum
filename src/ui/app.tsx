@@ -18,10 +18,10 @@ import { Renderer, type Camera } from "./render";
 import { InputController } from "./input";
 import { CSS } from "./styles";
 import { C } from "./theme";
-import { Portrait, Ring } from "./parts";
+import { Portrait, Ring, guardSheet } from "./parts";
 import { DialogueOverlay, narrate, type Transcript } from "./dialogue";
 import { DOMAINS, DomainSheet } from "./domains";
-import { CheckoutSheet, ContainerSheet, CookSheet, MenuSheet, ShelfSheet, SkipSheet, SleepSheet, WorkSheet, furnitureIcon, primaryAction, type Domain, type SheetState, type Ui } from "./sheets";
+import { CheckoutSheet, ContainerSheet, CookSheet, FixtureSheet, ItemSheet, MakeSheet, MenuSheet, ShelfSheet, SkipSheet, SleepSheet, WorkSheet, furnitureIcon, primaryAction, type Domain, type SheetState, type Ui } from "./sheets";
 import type { NeedKey } from "../sim/types";
 
 const SPEEDS = [0, 1, 3, 10, 30];
@@ -242,7 +242,10 @@ function Play({ g, api, store, onQuit }: { g: Game; api: YuminaApi | null; store
     if (!f) return;
     const pa = primaryAction(g, f);
     if (!pa) return;
-    if (pa.sheet) setSheet(pa.sheet);
+    if (pa.sheet) {
+      guardSheet();
+      setSheet(pa.sheet);
+    }
     else if (pa.intent) {
       const r = uiRef.current.act(pa.intent);
       if (!r.ok) toast(r.text, "bad");
@@ -481,7 +484,7 @@ function Play({ g, api, store, onQuit }: { g: Game; api: YuminaApi | null; store
   const NEED_ICON: Record<NeedKey, string> = { hunger: "🍽", thirst: "💧", energy: "⚡", bladder: "🚻", hygiene: "🧼", fun: "🎈", social: "💬" };
   const NEED_C: Record<NeedKey, string> = { hunger: C.occupation, thirst: C.learning, energy: C.life, hygiene: C.world, bladder: C.development, fun: C.opportunity, social: C.people };
   const cur = s.currency;
-  const actProgress = act0?.end ? Math.max(0, Math.min(1, (s.tick - act0.start) / Math.max(1, act0.end - act0.start))) : null;
+  const actProgress = act0?.work ? Math.max(0, Math.min(1, (act0.done ?? 0) / act0.work)) : act0?.end ? Math.max(0, Math.min(1, (s.tick - act0.start) / Math.max(1, act0.end - act0.start))) : null;
   const skipPct = s.skip ? Math.max(0, Math.min(1, (s.tick - s.skip.startedAt) / Math.max(1, s.skip.until - s.skip.startedAt))) : 0;
 
   return (
@@ -493,7 +496,7 @@ function Play({ g, api, store, onQuit }: { g: Game; api: YuminaApi | null; store
           <div className="d">{formatDate(dt)}</div>
         </div>
         <div className="pill speeds" role="group" aria-label="Game speed">
-          {SPEEDS.map((sp) => <button key={sp} className={s.speed === sp && !s.skip ? "on" : ""} onClick={() => { g.state.speed = sp; setFrame((n) => n + 1); }} aria-label={sp === 0 ? "Pause" : `Speed ${sp}×`}>{sp === 0 ? "❚❚" : `${sp}×`}</button>)}
+          {SPEEDS.map((sp) => <button key={sp} className={s.skip ? "" : g.effectiveSpeed() === sp ? "on" : s.speed === sp ? "held" : ""} title={s.speed === sp && g.effectiveSpeed() !== sp ? "Resumes when you stop steering" : undefined} onClick={() => { g.state.speed = sp; setFrame((n) => n + 1); }} aria-label={sp === 0 ? "Pause" : `Speed ${sp}×`}>{sp === 0 ? "❚❚" : `${sp}×`}</button>)}
         </div>
         <div className="spacer" />
         <button className="pill money" onClick={() => { setTab("assets"); setSheet({ kind: "domain", tab: "assets" }); }}>{formatMoney(g.ledger.balance(p.accountId), cur)}<small>checking</small></button>
@@ -581,7 +584,7 @@ function Play({ g, api, store, onQuit }: { g: Game; api: YuminaApi | null; store
 
 function renderSheet(ui: Ui, sheet: SheetState, tab: Domain, setTab: (d: Domain) => void, inspect: string | null, setInspect: (id: string | null) => void, saveInfo: string, onQuit: () => void, save: (why: string) => Promise<void>) {
   switch (sheet.kind) {
-    case "container": return <ContainerSheet ui={ui} furnId={sheet.furn} />;
+    case "container": return <ContainerSheet ui={ui} furnId={sheet.furn} cid={sheet.cid} />;
     case "cook": return <CookSheet ui={ui} furnId={sheet.furn} />;
     case "sleep": return <SleepSheet ui={ui} furnId={sheet.furn} />;
     case "shelf": return <ShelfSheet ui={ui} furnId={sheet.furn} />;
@@ -589,6 +592,9 @@ function renderSheet(ui: Ui, sheet: SheetState, tab: Domain, setTab: (d: Domain)
     case "work": return <WorkSheet ui={ui} furnId={sheet.furn} />;
     case "menu": return <MenuSheet ui={ui} furnId={sheet.furn} />;
     case "skip": return <SkipSheet ui={ui} />;
+    case "make": return <MakeSheet ui={ui} furnId={sheet.furn} />;
+    case "fixture": return <FixtureSheet ui={ui} furnId={sheet.furn} />;
+    case "item": return <ItemSheet ui={ui} itemId={sheet.item} />;
     case "info": return <InfoSheet ui={ui} title={sheet.title} body={sheet.body} />;
     case "bag": return <DomainSheet ui={ui} tab="assets" setTab={setTab} inspect={inspect} setInspect={setInspect} saveInfo={saveInfo} />;
     case "domain": return (

@@ -7,8 +7,9 @@ import { Rng, subRng } from "../core/rng";
 import { EPOCH_DAY, TICKS_PER_HOUR, civilFromDays, type CivilDate } from "../core/time";
 import { COUNTRIES, localPrice } from "../economy/money";
 import { Ledger } from "../economy/ledger";
-import { SKUS } from "../items/defs";
-import { addItems, type Container } from "../items/inventory";
+import { ITEMS, SKUS } from "../items/defs";
+import { addItems, newContainer, type Container } from "../items/inventory";
+import { ensureProvisions, freezerId, stockShelf } from "./possessions";
 import { generateMap, GEN_VERSION, type WorldMap } from "../world/map";
 import { KCAL_FULL, WATER_FULL } from "./people";
 import { newBody, OUTFITS } from "./body";
@@ -110,7 +111,7 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
     { id: "p.owner", first: pickName(FIRST_F), last: sOkafor, age: ownerAge, pronoun: "she", household: "hh.okafor", bias: { diligence: 0.5, warmth: 0.3 }, sleepAt: 22.5, wakeAt: 5.5, skills: { retail: 4000, cooking: 1500, social: 1200 } },
     { id: "p.manager", first: pickName(FIRST_M), last: sOkafor, age: ownerAge + rng.int(0, 4), pronoun: "he", household: "hh.okafor", bias: { diligence: 0.4, outgoing: 0.2 }, sleepAt: 23, wakeAt: 6.5, skills: { logistics: 5500, social: 700 } },
     { id: "p.teen", first: pickName(FIRST_KID), last: sOkafor, age: rng.int(15, 17), pronoun: "she", household: "hh.okafor", bias: { curiosity: 0.4, outgoing: 0.3 }, sleepAt: 23.5, wakeAt: 6.75, skills: { social: 300 } },
-    { id: "p.elder", first: pickName(FIRST_M), last: sLind, age: rng.int(68, 76), pronoun: "he", household: "hh.lindqvist", bias: { warmth: 0.4, outgoing: -0.1, curiosity: 0.3 }, sleepAt: 22, wakeAt: 6, skills: { cooking: 2600, fitness: 300 } },
+    { id: "p.elder", first: pickName(FIRST_M), last: sLind, age: rng.int(68, 76), pronoun: "he", household: "hh.lindqvist", bias: { warmth: 0.4, outgoing: -0.1, curiosity: 0.3 }, sleepAt: 22, wakeAt: 6, skills: { cooking: 2600, fitness: 300, woodwork: 9800, repair: 4400 } },
     { id: "p.cashier", first: pickName(FIRST_F), last: sWhit, age: rng.int(29, 35), pronoun: "she", household: "hh.whitfield", bias: { warmth: 0.5, outgoing: 0.4 }, sleepAt: 23, wakeAt: 6.25, skills: { retail: 1800, social: 900 } },
     { id: "p.sorter", first: pickName(FIRST_M), last: sWhit, age: rng.int(31, 37), pronoun: "he", household: "hh.whitfield", bias: { outgoing: -0.2, diligence: 0.2 }, sleepAt: 23, wakeAt: 7, skills: { logistics: 2400, fitness: 900 } },
     { id: "p.clerk", first: pickName(FIRST_M.concat(FIRST_X)), last: sBell, age: rng.int(21, 25), pronoun: "he", household: "hh.bell", bias: { outgoing: 0.3, diligence: -0.2 }, sleepAt: 0.5, wakeAt: 9, skills: { retail: 600 } },
@@ -123,7 +124,8 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
     const p: Person = {
       id: s.id, first: s.first, last: s.last, birth, pronoun: s.pronoun, householdId: s.household,
       homeId: null, homeName: "", look: look(personRng, s.age), traits: traits(personRng, s.bias),
-      skills: { cooking: 60, logistics: 0, retail: 0, social: 120, fitness: 200, ...s.skills },
+      skills: { cooking: 60, logistics: 0, retail: 0, social: 120, fitness: 200, repair: 0, woodwork: 0, sewing: 0, electronics: 0, firstaid: 0, ...s.skills },
+      theory: {}, profs: {}, quals: s.age >= 19 ? ["high_school"] : [], skillUsed: {},
       needs: { kcal: 1100 + personRng.int(0, 400), water: 1500, energy: 88, hygiene: 62, bladder: 42, fun: 60, social: 55, awakeMinutes: 0 },
       body: newBody(subRng(seed, "body", s.id), s.age, s.pronoun), outfit: { ...OUTFITS.everyday! },
       wardrobe: s.id === "p.player" ? ["light", "everyday", "sweater", "jacket"] : ["light", "everyday", "sweater", "raincoat", "jacket", "coat"], prescriptions: {},
@@ -132,7 +134,7 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
       thinkAt: 0, relationships: {}, memories: [], sleepAt: s.sleepAt, wakeAt: s.wakeAt, say: null, isPlayer: s.id === "p.player", counters: {},
     };
     people[s.id] = p;
-    containers[p.bagId] = { id: p.bagId, ownerId: p.id, capacity: 18, rotRate: 1, stacks: [], label: `${p.first}'s bag` };
+    containers[p.bagId] = newContainer(p.bagId, p.id, `${p.first}'s bag`, 18, { kind: "bag" });
     ledger.open(p.accountId, p.id, `${p.first} ${p.last} — checking`, "person", currency);
   }
   const P = people;
@@ -167,8 +169,12 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
         if (f.buildingId !== b.id) continue;
         if (f.kind === "fridge" || f.kind === "cupboard") {
           const fridge = f.kind === "fridge";
-          containers[f.id] = { id: f.id, ownerId: id, capacity: fridge ? 120 : 90, rotRate: fridge ? 0.25 : 1, stacks: [], label: f.label };
+          containers[f.id] = newContainer(f.id, id, f.label, fridge ? 120 : 90, { rotRate: fridge ? 0.25 : 1, kind: fridge ? "fridge" : "cupboard" });
           hh.storage.push(f.id);
+          if (fridge) {
+            containers[freezerId(f.id)] = newContainer(freezerId(f.id), id, "Freezer compartment", 35, { kind: "freezer", rotRate: 0.02, at: f.id });
+            hh.storage.push(freezerId(f.id));
+          }
         }
       }
     }
@@ -185,18 +191,19 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
     serviceRate: 0, openShifts: {}, history: [], totals: {},
   };
   for (const sku of Object.values(SKUS)) {
+    if ((sku.sold ?? "grocery") !== "grocery") continue;
     const shelfId = shelvesOf[sku.shelf]!;
     market.shelves[sku.id] = shelfId;
     market.prices[sku.id] = localPrice(sku.usPrice, country);
-    market.par[sku.id] = sku.units >= 6 ? 6 : 10;
+    market.par[sku.id] = ITEMS[sku.item]?.durable ? 2 : sku.units >= 6 ? 6 : 10;
     if (!containers[shelfId]) {
       const f = map.furnitureById[shelfId]!;
       const chilled = sku.shelf === "dairy" || sku.shelf === "frozen";
-      containers[shelfId] = { id: shelfId, ownerId: market.id, capacity: 400, rotRate: sku.shelf === "frozen" ? 0.02 : chilled ? 0.25 : 1, stacks: [], label: f.label };
+      containers[shelfId] = newContainer(shelfId, market.id, f.label, 400, { rotRate: sku.shelf === "frozen" ? 0.02 : chilled ? 0.25 : 1, kind: "shelf" });
     }
   }
   const stockroom = map.furniture.find((f) => f.buildingId === "market" && f.kind === "crates")!;
-  containers[stockroom.id] = { id: stockroom.id, ownerId: market.id, capacity: 2000, rotRate: 0.5, stacks: [], label: "Stockroom" };
+  containers[stockroom.id] = newContainer(stockroom.id, market.id, "Stockroom", 2000, { rotRate: 0.5, kind: "stock" });
 
   const depot: Business = {
     id: "biz.depot", name: "Lakeview Parcel Depot", kind: "parcel_depot", buildingId: "depot", ownerId: null, ownerName: "Lakeview Logistics Co-operative",
@@ -204,7 +211,7 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
     serviceRate: Math.round(localPrice(62, country)), openShifts: {}, history: [], totals: {},
   };
   const breakFridge = map.furniture.find((f) => f.buildingId === "depot" && f.kind === "fridge")!;
-  containers[breakFridge.id] = { id: breakFridge.id, ownerId: depot.id, capacity: 80, rotRate: 0.25, stacks: [], label: "Break room fridge" };
+  containers[breakFridge.id] = newContainer(breakFridge.id, depot.id, "Break room fridge", 80, { rotRate: 0.25, kind: "fridge" });
 
   const businesses: Record<string, Business> = { [market.id]: market, [depot.id]: depot };
   ledger.open(market.accountId, market.id, "Maple Market — business account", "business", currency);
@@ -251,19 +258,15 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
   seedMoney(depot.accountId, 3800000, "Opening balance — working capital");
 
   // ── Initial stock: shelves at par, homes stocked from earlier shopping ─
-  for (const [skuId, shelfId] of Object.entries(market.shelves)) {
-    const sku = SKUS[skuId]!;
-    const packs = market.par[skuId]!;
-    const ageH = rng.int(0, 36);
-    addItems(containers[shelfId]!, sku.item, sku.units * packs, `wholesale:${skuId}`, ageH * TICKS_PER_HOUR);
-  }
+  const shelfAges: Record<string, number> = {};
+  for (const skuId of Object.keys(market.shelves)) shelfAges[skuId] = rng.int(0, 36);
   const stock = (hh: string, item: string, qty: number, ageHours: number) => {
     const ids = households[hh]!.storage;
     for (const cid of ids) {
       const c = containers[cid]!;
-      const wantsCold = c.rotRate < 1;
-      const isChilled = ["egg", "milk_cup", "cheese_slice", "ham_slice", "orange_juice", "frozen_pizza"].includes(item);
-      if (wantsCold !== isChilled) continue;
+      const def = ITEMS[item]!;
+      const want = def.frozen ? "freezer" : def.chilled ? "fridge" : "cupboard";
+      if (c.kind !== want) continue;
       if (addItems(c, item, qty, "purchase:before-start", ageHours * TICKS_PER_HOUR) > 0) return;
     }
   };
@@ -356,9 +359,12 @@ export function createWorld(opts: NewWorldOptions): NewWorld {
   const state: GameState = {
     schema: SAVE_SCHEMA, worldId: `w-${seed.toString(36)}`, worldName: "Maple Street, Lakeview", seed, genVersion: GEN_VERSION, country: country.code, currency,
     tick: 0, rng: (seed ^ 0x9e3779b9) >>> 0, nextId: 1, playerId: "p.player", people: P, households, businesses, positions, containers,
-    ledger: ledger.state, receipts: {}, receiptOrder: [], log: [], facts, decisions: [], debts: [], skip: null, speed: 1, daily: {},
+    ledger: ledger.state, receipts: {}, receiptOrder: [], log: [], facts, decisions: [], debts: [], fixtures: {}, jobs: {}, provisioned: {}, skip: null, speed: 1, daily: {},
     fidelity: { fine: 0, coarseDays: 0 }, externalAccount: external, createdTick: 0,
   };
+  // Opening shop stock and the things households already own, each with a recorded origin.
+  for (const skuId of Object.keys(market.shelves)) stockShelf(state, market, skuId, market.par[skuId]!, `wholesale:${skuId}`, shelfAges[skuId]! * TICKS_PER_HOUR);
+  ensureProvisions(state, map);
   for (const p of Object.values(P)) {
     p.needs.kcal = Math.min(p.needs.kcal, KCAL_FULL);
     p.needs.water = Math.min(p.needs.water, WATER_FULL);
